@@ -2657,6 +2657,43 @@ TEST_F(MjCollisionTest, SpeculativeFastGeomIgnoresNonCollidingGeoms) {
   EXPECT_TRUE(d->bvh_active[m->body_bvhadr[body_a]]);
 }
 
+TEST_F(MjCollisionTest, BroadphaseDisjointMasksKeepPlaneAndExplicitPairs) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="1 1 .01" contype="2" conaffinity="1"/>
+      <replicate count="3" offset=".05 0 0">
+        <body pos="0 0 .08">
+          <freejoint/>
+          <geom name="ball" size=".1" contype="1" conaffinity="2"/>
+        </body>
+      </replicate>
+    </worldbody>
+    <contact><pair geom1="ball0" geom2="ball1"/></contact>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  mj_collision(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 4);
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(d->contact[i].geom[0], 0);
+    EXPECT_EQ(d->contact[i].geom[1], i + 1);
+  }
+  EXPECT_EQ(d->contact[3].geom[0], 1);
+  EXPECT_EQ(d->contact[3].geom[1], 2);
+
+  // A bit need only match across bodies, even if neither mask matches itself.
+  m->body_contype[3] = m->geom_contype[3] = 2;
+  m->body_conaffinity[3] = m->geom_conaffinity[3] = 1;
+  mj_collision(m.get(), d.get());
+  EXPECT_EQ(d->ncon, 5);  // two plane contacts and all three sphere pairs
+}
+
 TEST_F(MjCollisionTest, BroadphaseSleepMocapAndStaticPlanes) {
   static constexpr char kXml[] = R"(
   <mujoco>
