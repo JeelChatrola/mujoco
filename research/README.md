@@ -1,5 +1,8 @@
 # Scaling one MuJoCo scene on the CPU
 
+For the expanded 65-case experiment, see [CPU time and memory](SCALING.md) and
+the [full CSV](scaling.csv). The results below cover the original eight fixes.
+
 These measurements count complete `mj_step` calls on one CPU core. Each row
 compares the same inputs and simulation settings in two builds. All copies
 share a single `mjModel` and `mjData`. They are spatially separated, with

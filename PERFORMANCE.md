@@ -1,7 +1,13 @@
 # MuJoCo CPU performance measurements
 
-Each change is available separately from the same [upstream revision](https://github.com/google-deepmind/mujoco/commit/8d5d3859c2471356a511106cb708b17759146463).
-The `research/evaluate` branch combines all eight. Start with the
+The [latest CPU results](research/SCALING.md) cover 23 changes and 65 cases,
+including first-step latency, allocation, contact sensors and rangefinders.
+[Download the measurements](research/scaling.csv).
+
+## Initial eight changes
+
+Each of the first eight branches starts from the same [upstream revision](https://github.com/google-deepmind/mujoco/commit/8d5d3859c2471356a511106cb708b17759146463).
+The [original combined commit](https://github.com/JeelChatrola/mujoco/commit/5d90513d90af637aaa774c8f62c548b36259ca01) includes all eight. Start with the
 [full-step measurements](research/README.md) for the default Release build,
 including the Crazyflie, articulated arm and site actuator workloads. The
 largest gains come from avoiding work on unrelated bodies in the same scene.
