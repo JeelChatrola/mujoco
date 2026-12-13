@@ -35,6 +35,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -8058,6 +8059,9 @@ void mjCTendon::Compile(void) {
                    id);
   }
 
+  std::unordered_set<const mjCBase*> joints;
+  if (!spatial && sz > 16) { joints.reserve(sz); }
+
   // check path
   for (int i = 0; i < sz; i++) {
     // fixed
@@ -8081,11 +8085,20 @@ void mjCTendon::Compile(void) {
                        path[i]->id);
       }
 
-      // joint cannot be repeated in a fixed tendon
-      for (int j = 0; j < i; j++) {
-        if (path[j]->obj == path[i]->obj) {
-          throw mjCError(this, "tendon '%s' (id = %d): joint %d is repeated", name.c_str(), id, i);
+      // Avoid hash allocations on short fixed paths.
+      bool repeated = false;
+      if (sz > 16) {
+        repeated = !joints.insert(path[i]->obj).second;
+      } else {
+        for (int j = 0; j < i; j++) {
+          if (path[j]->obj == path[i]->obj) {
+            repeated = true;
+            break;
+          }
         }
+      }
+      if (repeated) {
+        throw mjCError(this, "tendon '%s' (id = %d): joint %d is repeated", name.c_str(), id, i);
       }
     }
 
