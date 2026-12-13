@@ -452,7 +452,7 @@ class mjCModel : public mjCModel_, private mjSpec {
   void IndexAssets();                      // convert asset names into indices
   void CheckEmptyNames();                  // check empty names
   void SetSizes();                         // compute sizes
-  std::vector<int> ComputeSparseSizes();   // compute sparse sizes and return tendon row widths
+  mjtSize ComputeSparseSizes();            // compute sparse sizes and count tendon moments
   int  CountBodyJacobianNonzeros() const;  // count sparse body-Jacobian nonzeros
   void AutoSpringDamper(mjModel*);         // automatic stiffness and damping computation
   void LengthRange(mjModel*, mjData*);     // compute actuator lengthrange
@@ -465,7 +465,7 @@ class mjCModel : public mjCModel_, private mjSpec {
       const mjCBody* pb);                 // classify candidate simple body by its joints
   void CopyPlugins(mjModel*);             // copy plugin data
   // compute number of non-zeros in actuator_moment matrix
-  mjtSize CountNJmom(const mjModel* m, const std::vector<int>& tendon_rownnz);
+  mjtSize CountNJmom(const mjModel* m, mjtSize tendon_moments);
 
   // return the plugin instances that elements or defaults reference by name or point to, including
   // the elements in the subtree of body, which can be outside the tree
