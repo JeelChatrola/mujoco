@@ -243,19 +243,34 @@ static void resolveDistTarget(const mjModel* m, int type, int id,
 }
 
 
-// A disjoint pair of bounding spheres gives a lower bound on the distance.
-// Keep overlapping spheres even if we have already found a penetration.
-static inline int outsideDistance(const mjModel* m, const mjData* d, int g1, int g2,
-                                  mjtNum dist) {
-  if (!mju_isCompactConvexGeom(m->geom_type[g1]) ||
-      !mju_isCompactConvexGeom(m->geom_type[g2])) {
-    return 0;
+// Bound the centers of a range of geoms and return the largest bounding
+// radius. A negative result means that individual distances are required.
+static mjtNum geomCenterBounds(const mjModel* m, const mjData* d, int first, int n,
+                               mjtNum lo[3], mjtNum hi[3]) {
+  mju_copy3(lo, d->geom_xpos + 3*first);
+  mju_copy3(hi, lo);
+  mjtNum radius = 0;
+  for (int i=first; i < first+n; i++) {
+    if (!mju_isCompactConvexGeom(m->geom_type[i])) {
+      return -1;
+    }
+    radius = mjMAX(radius, m->geom_rbound[i]);
+    for (int k=0; k < 3; k++) {
+      mjtNum pos = d->geom_xpos[3*i+k];
+      lo[k] = mjMIN(lo[k], pos);
+      hi[k] = mjMAX(hi[k], pos);
+    }
   }
+  return radius;
+}
 
-  const mjtNum* p1 = d->geom_xpos + 3*g1;
-  const mjtNum* p2 = d->geom_xpos + 3*g2;
+
+// Disjoint bounding spheres give a lower bound on distance. Keep overlapping
+// spheres even if we have already found a penetration.
+static inline int outsideDistance(const mjtNum p1[3], const mjtNum p2[3],
+                                  mjtNum radii, mjtNum dist) {
   mjtNum x = p2[0]-p1[0], y = p2[1]-p1[1], z = p2[2]-p1[2];
-  mjtNum bound = m->geom_rbound[g1] + m->geom_rbound[g2] + (dist > 0 ? dist : 0);
+  mjtNum bound = radii + (dist > 0 ? dist : 0);
 
   // Allow for roundoff, including single-precision mesh vertices.
   return x*x + y*y + z*z > (1 + 8*FLT_EPSILON) * bound*bound;
@@ -1047,9 +1062,26 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
       // original cutoff for the narrow phase and the original order for ties.
       int prune = (n1 > 1 || n2 > 1) && t1 == mjOBJ_GEOM && t2 == mjOBJ_GEOM &&
                   !mjDISABLED(mjDSBL_NATIVECCD) && mjc_isDefaultCollisionFunc();
+      mjtNum lo[3], hi[3];
+      mjtNum radius = prune && n1 >= 4 && n2 >= 4
+                      ? geomCenterBounds(m, d, id2, n2, lo, hi) : -1;
       for (int idx1=id1; idx1 < id1+n1; idx1++) {
+        int bounded = prune && mju_isCompactConvexGeom(m->geom_type[idx1]);
+        const mjtNum* pos = bounded ? d->geom_xpos + 3*idx1 : NULL;
+        if (bounded && radius >= 0) {
+          // If even the nearest point in the box is too far, skip the entire row.
+          mjtNum closest[3];
+          for (int k=0; k < 3; k++) {
+            closest[k] = mjMAX(lo[k], mjMIN(hi[k], pos[k]));
+          }
+          if (outsideDistance(pos, closest, m->geom_rbound[idx1]+radius, dist)) {
+            continue;
+          }
+        }
         for (int idx2=id2; idx2 < id2+n2; idx2++) {
-          if (prune && outsideDistance(m, d, idx1, idx2, dist)) {
+          if (bounded && (radius >= 0 || mju_isCompactConvexGeom(m->geom_type[idx2])) &&
+              outsideDistance(pos, d->geom_xpos + 3*idx2,
+                              m->geom_rbound[idx1]+m->geom_rbound[idx2], dist)) {
             continue;
           }
           mjtNum fromto_new[6] = {0};
