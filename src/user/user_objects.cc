@@ -2344,8 +2344,7 @@ mjCBody& mjCBody::operator+=(const mjCFrame& other) {
   // out its own, which changes the addresses of the elements they share
   if (other.model != model) { model->StoreKeyframes(nullptr); }
 
-  // create a copy of the subtree that contains the frame
-  mjCBody* subtree    = other.body;
+  // set the namespace for the copy of the subtree
   other.model->prefix = other.prefix;
   other.model->suffix = other.suffix;
   other.model->StoreKeyframes(model);
@@ -2358,6 +2357,24 @@ mjCBody& mjCBody::operator+=(const mjCFrame& other) {
     *model += *subdef;
   }
 
+  last_attached = CopyFrame(other);
+
+  // attach referencing elements
+  other_model->SetAttached(model->deepcopy_);
+  *model += *other_model;
+
+  // clear namespace and return body
+  other_model->prefix.clear();
+  other_model->suffix.clear();
+  return *this;
+}
+
+
+// copy a frame and all tree elements inside it
+mjsFrame* mjCBody::CopyFrame(const mjCFrame& other) {
+  mjCBody*  subtree     = other.body;
+  mjCModel* other_model = other.model;
+
   // copy input frame
   mjCFrame* newframe(model->deepcopy_ ? new mjCFrame(other) : (mjCFrame*)&other);
   frames.push_back(newframe);
@@ -2367,8 +2384,7 @@ mjCBody& mjCBody::operator+=(const mjCFrame& other) {
   frames.back()->frame    = nullptr;  // posed in this body, enclosing frames stay behind
   frames.back()->NameSpace(other_model);
   if (!model->deepcopy_) { frames.back()->AddRef(); }
-  int i         = frames.size();
-  last_attached = &frames.back()->spec;
+  int i = frames.size();
 
   // map input frames to index in this->frames
   std::map<mjCFrame*, int> fmap;
@@ -2414,14 +2430,7 @@ mjCBody& mjCBody::operator+=(const mjCFrame& other) {
         subtree->bodies[i]->frame ? frames[fmap[subtree->bodies[i]->frame]] : nullptr;
   }
 
-  // attach referencing elements
-  other_model->SetAttached(model->deepcopy_);
-  *model += *other_model;
-
-  // clear namespace and return body
-  other_model->prefix.clear();
-  other_model->suffix.clear();
-  return *this;
+  return &newframe->spec;
 }
 
 

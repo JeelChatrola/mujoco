@@ -1732,6 +1732,50 @@ TEST_F(XMLReaderTest, ParseReplicate) {
   }
 }
 
+TEST_F(XMLReaderTest, ReplicateTreeInFrame) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <frame name="outer" pos="0 1 0">
+        <replicate count="3" offset="1 0 0" sep="_">
+          <frame name="row" pos="0 0 2">
+            <body name="link">
+              <joint name="joint" type="slide"/>
+              <geom name="ball" size=".1"/>
+            </body>
+          </frame>
+        </replicate>
+      </frame>
+      <body name="tail"/>
+    </worldbody>
+    <keyframe><key qpos=".1 .2 .3"/></keyframe>
+  </mujoco>
+  )";
+  std::array<char, 1024> error;
+  mjSpec* spec = mj_parseXMLString(xml, nullptr, error.data(), error.size());
+  ASSERT_THAT(spec, NotNull()) << error.data();
+  for (int i = 0; i < 3; ++i) {
+    std::string suffix = "_" + std::to_string(i);
+    EXPECT_THAT(mjs_findFrame(spec, ("row" + suffix).c_str()), NotNull());
+    EXPECT_THAT(mjs_findBody(spec, ("link" + suffix).c_str()), NotNull());
+  }
+  EXPECT_THAT(mjs_findBody(spec, "link"), IsNull());
+  mjModel* m = mj_compile(spec, nullptr);
+  ASSERT_THAT(m, NotNull()) << mjs_getError(spec);
+  EXPECT_EQ(mj_name2id(m, mjOBJ_BODY, "tail"), 4);
+  ASSERT_EQ(m->nq, 3);
+  for (int i = 0; i < 3; ++i) {
+    int id = mj_name2id(m, mjOBJ_BODY, ("link_" + std::to_string(i)).c_str());
+    ASSERT_EQ(id, i + 1);
+    EXPECT_EQ(m->body_pos[3*id], i);
+    EXPECT_EQ(m->body_pos[3*id + 1], 1);
+    EXPECT_EQ(m->body_pos[3*id + 2], 2);
+    EXPECT_NEAR(m->key_qpos[i], .1 * (i + 1), 1e-6);
+  }
+  mj_deleteModel(m);
+  mj_deleteSpec(spec);
+}
+
 TEST_F(XMLReaderTest, ParseReplicatePartialReference) {
   static constexpr char xml[] = R"(
   <mujoco>

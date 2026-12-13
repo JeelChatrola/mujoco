@@ -765,6 +765,9 @@ class mjCBody : public mjCBody_, private mjsBody {
   template <typename T>
   T* AddTreeObject(std::vector<T*>& body_list, std::vector<T*>& model_list, mjCDef* def);
 
+  // copy the frame and its contents, leaving non-tree references to the caller
+  mjsFrame* CopyFrame(const mjCFrame& other);
+
   // copy src list of elements into dst; set body, model and frame
   template <typename T>
   void CopyList(std::vector<T*>&          dst,
