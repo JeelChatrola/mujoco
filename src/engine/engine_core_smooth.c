@@ -29,6 +29,7 @@
 #include "engine/engine_memory.h"
 #include "engine/engine_simd.h"
 #include "engine/engine_sleep.h"
+#include "engine/engine_sort.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
@@ -1575,6 +1576,177 @@ static int compressMomentRow(mjtNum* moment, int* colind, const mjtNum* row, int
 }
 
 
+// Scratch shared by adhesion actuators within one call to mj_transmission.
+typedef struct {
+  int* first;     // first contact slot for each body
+  int* next;      // next slot on the same body, slot = 2*contact + side
+  int* marked;
+  int* cols;
+  int* chain;
+  mjtNum* moment;
+  mjtNum* excluded;
+  mjtNum* jac1;
+  mjtNum* jac2;
+  mjtNum* jacdif;
+  mjtNum* normal;
+} mjAdhesionScratch;
+
+
+// Visit contacts in their original order even when both bodies have adhesion actuators.
+static void indexAdhesionContacts(const mjModel* m, mjData* d, mjAdhesionScratch* s) {
+  s->first = mjSTACKALLOC(d, m->nbody, int);
+  s->next = mjSTACKALLOC(d, 2*d->ncon, int);
+  for (int b=0; b < m->nbody; b++) {
+    s->first[b] = -1;
+  }
+  for (int i=d->ncon-1; i >= 0; i--) {
+    const mjContact* con = d->contact+i;
+    if (con->geom[0] < 0 || con->geom[1] < 0) {
+      continue;  // flex
+    }
+    int b1 = m->geom_bodyid[con->geom[0]];
+    int b2 = m->geom_bodyid[con->geom[1]];
+    s->next[2*i] = s->first[b1];
+    s->first[b1] = 2*i;
+    if (b2 != b1) {
+      s->next[2*i+1] = s->first[b2];
+      s->first[b2] = 2*i+1;
+    }
+  }
+}
+
+
+// Accumulate one sparse contact row, recording the union of touched columns.
+static inline int addAdhesionRow(mjAdhesionScratch* s, int ncol, mjtNum* dst,
+                                 const mjtNum* row, const int* ind, int nnz, mjtNum scale) {
+  for (int k=0; k < nnz; k++) {
+    int j = ind[k];
+    if (!s->marked[j]) {
+      s->marked[j] = 1;
+      s->cols[ncol++] = j;
+    }
+    dst[j] += row[k] * scale;
+  }
+  return ncol;
+}
+
+
+static inline int compareDof(const int* a, const int* b, void* context) {
+  return *a - *b;
+}
+mjSORT(sortDofs, int, compareDof);
+
+
+// Average contact normals for one body. Keep active and gap contributions separate so that
+// summation order matches multiplying the transposed constraint Jacobian, then adding the gaps.
+static int adhesionMoment(const mjModel* m, mjData* d, int body, mjAdhesionScratch* s,
+                          mjtNum* moment, int* colind) {
+  int nv = m->nv, ncon = d->ncon, sparse = mj_isSparse(m);
+  if (!ncon || !nv) {
+    return 0;
+  }
+
+  if (!s->moment) {
+    *s = (mjAdhesionScratch){0};
+    s->moment = mjSTACKALLOC(d, nv, mjtNum);
+    if (sparse) {
+      mju_zero(s->moment, nv);
+      s->marked = mjSTACKALLOC(d, nv, int);
+      mju_zeroInt(s->marked, nv);
+      s->cols = mjSTACKALLOC(d, nv, int);
+      s->chain = mjSTACKALLOC(d, nv, int);
+    }
+    if (m->nactuator > 1 && ncon > 1) {
+      indexAdhesionContacts(m, d, s);
+    }
+  }
+  if (!sparse) {
+    mju_zero(s->moment, nv);
+    if (s->excluded) mju_zero(s->excluded, nv);
+  }
+
+  int count = 0, ncol = 0;
+  for (int slot = s->first ? s->first[body] : 0; slot >= 0 && slot < 2*ncon;
+       slot = s->next ? s->next[slot] : slot+2) {
+    const mjContact* con = d->contact + slot/2;
+    if (!s->first) {
+      int g1 = con->geom[0], g2 = con->geom[1];
+      if (g1 < 0 || g2 < 0 || (m->geom_bodyid[g1] != body && m->geom_bodyid[g2] != body)) {
+        continue;
+      }
+    }
+
+    if (!con->exclude && con->efc_address >= 0) {
+      count++;
+      int nrow = con->dim == 1 || m->opt.cone == mjCONE_ELLIPTIC ? 1 : 2*(con->dim-1);
+      mjtNum scale = 1.0 / nrow;
+      for (int k=0; k < nrow; k++) {
+        int r = con->efc_address+k;
+        if (sparse) {
+          int adr = d->efc_J_rowadr[r];
+          ncol = addAdhesionRow(s, ncol, s->moment, d->efc_J+adr, d->efc_J_colind+adr,
+                                d->efc_J_rownnz[r], scale);
+        } else {
+          mju_addToScl(s->moment, d->efc_J + (size_t)r*nv, scale, nv);
+        }
+      }
+    } else if (con->exclude == 1) {
+      count++;
+      // Contacts in the gap have no constraint row. Compute their Jacobian on demand.
+      if (!s->excluded) {
+        s->excluded = mjSTACKALLOC(d, nv, mjtNum);
+        mju_zero(s->excluded, nv);
+        s->jac1 = mjSTACKALLOC(d, 3*nv, mjtNum);
+        s->jac2 = mjSTACKALLOC(d, 3*nv, mjtNum);
+        s->jacdif = mjSTACKALLOC(d, 3*nv, mjtNum);
+        s->normal = mjSTACKALLOC(d, nv, mjtNum);
+      }
+      int b1 = m->geom_bodyid[con->geom[0]];
+      int b2 = m->geom_bodyid[con->geom[1]];
+      int N = mj_jacDifPair(m, d, s->chain, b1, b2, con->pos, con->pos,
+                            s->jac1, s->jac2, s->jacdif, NULL, NULL, NULL, sparse,
+                            /*flg_skipcommon=*/0);
+      mju_mulMatMat(s->normal, con->frame, s->jacdif, 1, 3, N);
+      if (sparse) {
+        ncol = addAdhesionRow(s, ncol, s->excluded, s->normal, s->chain, N, 1);
+      } else {
+        mju_addTo(s->excluded, s->normal, nv);
+      }
+    }
+  }
+  if (!count) {
+    return 0;
+  }
+
+  mjtNum scale = -1.0 / count;
+  if (!sparse) {
+    if (s->excluded) mju_addTo(s->moment, s->excluded, nv);
+    mju_scl(s->moment, s->moment, scale, nv);
+    return compressMomentRow(moment, colind, s->moment, nv, 1);
+  }
+
+  // Reuse the gap chain as sort scratch. Clear only the columns visited by this actuator.
+  sortDofs(s->cols, s->chain, ncol, NULL);
+  int nnz = 0;
+  for (int k=0; k < ncol; k++) {
+    int j = s->cols[k];
+    mjtNum value = s->moment[j];
+    if (s->excluded) {
+      value += s->excluded[j];
+      s->excluded[j] = 0;
+    }
+    value *= scale;
+    if (value) {
+      moment[nnz] = value;
+      colind[nnz++] = j;
+    }
+    s->moment[j] = 0;
+    s->marked[j] = 0;
+  }
+  return nnz;
+}
+
+
 // compute actuator/transmission lengths and moments
 void mj_transmission(const mjModel* m, mjData* d) {
   int nv = m->nv, nactuator = m->nactuator;
@@ -1597,12 +1769,8 @@ void mj_transmission(const mjModel* m, mjData* d) {
   mjtNum* jacA = mjSTACKALLOC(d, 3*nv, mjtNum);
   mjtNum* jacS = mjSTACKALLOC(d, 3*nv, mjtNum);
 
-  // define stack variables required for body transmission, don't allocate
-  int issparse = mj_isSparse(m);
-  int body_alloc = 0;
-  mjtNum *efc_force = NULL, *moment_exclude = NULL;
-  mjtNum *jacdifp = NULL, *jac1p = NULL, *jac2p = NULL;
-  int* chain = NULL;
+  mjAdhesionScratch adhesion;
+  adhesion.moment = NULL;
 
   // define stack variables required for site transmission, don't allocate
   mjtNum *jacref = NULL, *moment_row = NULL;
@@ -1940,115 +2108,8 @@ void mj_transmission(const mjModel* m, mjData* d) {
       break;
 
     case mjTRN_BODY:                  // body (adhesive contacts)
-      // cannot compute meaningful length, set to 0
       length[out] = 0;
-
-      // clear moment
-      if (!moment_row) moment_row = mjSTACKALLOC(d, nv, mjtNum);
-      mju_zero(moment_row, nv);
-
-      // moment is average of all contact normal Jacobians
-      {
-        // allocate stack variables for the first mjTRN_BODY
-        if (!body_alloc) {
-          body_alloc = 1;
-          efc_force = mjSTACKALLOC(d, d->nefc, mjtNum);
-          moment_exclude = mjSTACKALLOC(d, nv, mjtNum);
-          jacdifp = mjSTACKALLOC(d, 3*nv, mjtNum);
-          jac1p = mjSTACKALLOC(d, 3*nv, mjtNum);
-          jac2p = mjSTACKALLOC(d, 3*nv, mjtNum);
-          chain = issparse ? mjSTACKALLOC(d, nv, int) : NULL;
-        }
-
-        // clear efc_force and moment_exclude
-        if (d->nefc) {
-          mju_zero(efc_force, d->nefc);
-        }
-        mju_zero(moment_exclude, nv);
-
-        // count all relevant contacts, accumulate Jacobians
-        int counter = 0, ncon = d->ncon;
-        for (int j=0; j < ncon; j++) {
-          const mjContact* con = d->contact+j;
-
-          // get geom ids
-          int g1 = con->geom[0];
-          int g2 = con->geom[1];
-
-          // contact involving flex, continue
-          if (g1 < 0 || g2 < 0) {
-            continue;
-          }
-
-          // get body ids
-          int b1 = m->geom_bodyid[g1];
-          int b2 = m->geom_bodyid[g2];
-
-          // irrelevant contact, continue
-          if (b1 != id && b2 != id) {
-            continue;
-          }
-
-          // mark contact normals in efc_force
-          if (!con->exclude) {
-            if (con->efc_address < 0) {
-              continue;
-            }
-            counter++;
-
-            // condim 1 or elliptic cones: normal is in the first row
-            if (con->dim == 1 || m->opt.cone == mjCONE_ELLIPTIC) {
-              efc_force[con->efc_address] = 1;
-            }
-
-            // pyramidal cones: average all pyramid directions
-            else {
-              int npyramid = con->dim-1;  // number of frictional directions
-              for (int k=0; k < 2*npyramid; k++) {
-                efc_force[con->efc_address+k] = 0.5/npyramid;
-              }
-            }
-          }
-
-          // excluded contact in gap: get sparse or dense Jacobian, accumulate
-          else if (con->exclude == 1) {
-            counter++;
-
-            // get Jacobian difference
-            int NV = mj_jacDifPair(m, d, chain, b1, b2, con->pos, con->pos,
-                                   jac1p, jac2p, jacdifp, NULL, NULL, NULL, issparse,
-                                   /*flg_skipcommon=*/0);
-
-            // project Jacobian along the normal of the contact frame
-            mju_mulMatMat(jac, con->frame, jacdifp, 1, 3, NV);
-
-            // accumulate in moment_exclude
-            if (issparse) {
-              for (int k=0; k < NV; k++) {
-                moment_exclude[chain[k]] += jac[k];
-              }
-            } else {
-              mju_addTo(moment_exclude, jac, nv);
-            }
-          }
-        }
-
-        // moment is average over contact normal Jacobians, make negative for adhesion
-        if (counter) {
-          // accumulate active contact Jacobians into moment
-          mj_mulJacTVec(m, d, moment_row, efc_force);
-
-          // add Jacobians from excluded contacts
-          mju_addTo(moment_row, moment_exclude, nv);
-
-          // normalize by total contacts, flip sign
-          mju_scl(moment_row, moment_row, -1.0/counter, nv);
-        }
-      }
-
-      // sparsity (compress)
-      rownnz[out] = compressMomentRow(moment+adr, colind+adr, moment_row, nv, 1);
-
+      rownnz[out] = adhesionMoment(m, d, id, &adhesion, moment+adr, colind+adr);
       break;
 
     default:
