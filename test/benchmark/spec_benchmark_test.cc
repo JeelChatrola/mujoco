@@ -93,6 +93,35 @@ static void add_named_geoms(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations() * n);
 }
 
+// Discard visual geoms interleaved with collision geoms on the world body.
+void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_SpecDiscardVisual(benchmark::State& state) {
+  MujocoErrorTestGuard guard;
+  int n = state.range(0);
+  for (auto s : state) {
+    state.PauseTiming();
+    mjSpec* spec = mj_makeSpec();
+    mjsBody* world = mjs_findBody(spec, "world");
+    for (int i = 0; i < n; ++i) {
+      mjsGeom* geom = mjs_addGeom(world, nullptr);
+      geom->size[0] = .05;
+      if (i % 10 != 0) {
+        geom->contype = geom->conaffinity = 0;
+      }
+    }
+    state.ResumeTiming();
+    int discarded = mjs_discardVisual(spec, nullptr);
+    state.PauseTiming();
+    mj_deleteSpec(spec);
+    state.ResumeTiming();
+    if (discarded != n - (n + 9) / 10) {
+      state.SkipWithError("Unexpected number of discarded geoms");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations() * n);
+}
+BENCHMARK(BM_SpecDiscardVisual)->Arg(100)->Arg(1000)->Arg(8000)->Arg(16000);
+
 // Use ABSL_ATTRIBUTE_NO_TAIL_CALL to make sure the benchmark functions appear
 // separately in CPU profiles (and don't get replaced with raw calls to
 // run_*_benchmark).
