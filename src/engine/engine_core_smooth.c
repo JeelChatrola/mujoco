@@ -1428,6 +1428,26 @@ static int commonDofAncestor(const mjModel* m, int body0, int body1) {
 }
 
 
+// The merged chain of each segment is a subset of the tendon row. It contains
+// at most two dofs at each depth since shared ancestors cancel. D_diag counts
+// ancestors even for simple bodies, whose reduced mass rows are diagonal.
+static int tendonDotWidth(const mjModel* m, int id) {
+  int width = m->ten_J_rownnz[id];
+  if (width <= 16 || m->tendon_num[id] <= 2) {
+    return width;
+  }
+
+  const int* colind = m->ten_J_colind + m->ten_J_rowadr[id];
+  int lo = m->D_diag[colind[0]], hi = lo;
+  for (int i=1; i < width; i++) {
+    int depth = m->D_diag[colind[i]];
+    lo = mjMIN(lo, depth);
+    hi = mjMAX(hi, depth);
+  }
+  return mjMIN(width, 2*(hi-lo+1));
+}
+
+
 // return dot product of tendon Jacobian time derivative with vector
 mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
   int nv = m->nv;
@@ -1443,14 +1463,16 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
     return 0;
   }
 
-  // allocate stack arrays
+  // Sparse endpoint Jacobians are packed along a merged chain. Reserve a
+  // single numeric buffer, reused by every segment in the path.
   mj_markStack(d);
   int issparse = mj_isSparse(m);
-  int* chain = issparse ? mjSTACKALLOC(d, nv, int) : NULL;
-  mjtNum* jac1 = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jac2 = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jacdif = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* tmp = mjSTACKALLOC(d, nv, mjtNum);
+  int width = issparse ? tendonDotWidth(m, id) : nv;
+  int* chain = issparse ? mjSTACKALLOC(d, width, int) : NULL;
+  mjtNum* jac1 = mjSTACKALLOC(d, 10*(size_t)width, mjtNum);
+  mjtNum* jac2 = width ? jac1 + 3*width : NULL;
+  mjtNum* jacdif = width ? jac2 + 3*width : NULL;
+  mjtNum* tmp = width ? jacdif + 3*width : NULL;
 
   // process spatial tendon
   mjtNum divisor = 1;
