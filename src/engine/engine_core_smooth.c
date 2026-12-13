@@ -2072,13 +2072,18 @@ static void mj_tendonArmature(const mjModel* m, mjData* d) {
   // sleep filtering
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < nv;
 
+  const int* tendon_index = NULL;
+  if (mj_useActuatorIndex(m, d, mjOBJ_TENDON)) {
+    mj_markStack(d);
+    tendon_index = mj_indexActuators(m, d, mjOBJ_TENDON);
+  }
   for (int k=0; k < ntendon; k++) {
     // skip sleeping tendon
     if (sleep_filter && mj_tendonSleepState(m, d, k) == mjS_ASLEEP) {
       continue;
     }
 
-    mjtNum armature = m->tendon_armature[k] + mj_actuatorArmature(m, mjOBJ_TENDON, k);
+    mjtNum armature = m->tendon_armature[k] + mj_indexedArmature(m, mjOBJ_TENDON, k, tendon_index);
     if (!armature) {
       continue;
     }
@@ -2107,6 +2112,9 @@ static void mj_tendonArmature(const mjModel* m, mjData* d) {
                             M_rownnz[i], M_colind + M_adr,
                             J_rownnz, J_colind, armature * ten_J_i);
     }
+  }
+  if (tendon_index) {
+    mj_freeStack(d);
   }
 }
 
@@ -2161,6 +2169,11 @@ void mj_crb(const mjModel* m, mjData* d) {
   }
 
   // dense forward pass over dofs
+  const int* joint_index = NULL;
+  if (mj_useActuatorIndex(m, d, mjOBJ_JOINT)) {
+    mj_markStack(d);
+    joint_index = mj_indexActuators(m, d, mjOBJ_JOINT);
+  }
   for (int v=0; v < nv; v++) {
     int i = sleep_filter ? dof_awake_ind[v] : v;
 
@@ -2173,7 +2186,7 @@ void mj_crb(const mjModel* m, mjData* d) {
 
     // init M(i,i) with armature inertia
     int Madr_ij = adr + rownnz[i] - 1;
-    M[Madr_ij] = dof_armature[i] + mj_actuatorArmature(m, mjOBJ_JOINT, m->dof_jntid[i]);
+    M[Madr_ij] = dof_armature[i] + mj_indexedArmature(m, mjOBJ_JOINT, m->dof_jntid[i], joint_index);
 
     // precompute buf = crb_body_i * cdof_i
     mjtNum buf[6];
@@ -2184,6 +2197,9 @@ void mj_crb(const mjModel* m, mjData* d) {
       // M(i,j) += cdof_j * (crb_body_i * cdof_i)
       M[Madr_ij--] += mju_dot(cdof+6*j, buf, 6);
     }
+  }
+  if (joint_index) {
+    mj_freeStack(d);
   }
 }
 
@@ -3267,6 +3283,10 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
 
     // cfrc_ext += spatial tendons
     int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->ntree_awake < m->ntree;
+    const int* tendon_index = NULL;
+    if (mj_useActuatorIndex(m, d, mjOBJ_TENDON)) {
+      tendon_index = mj_indexActuators(m, d, mjOBJ_TENDON);
+    }
     for (int t=0; t < ntendon; t++) {
       // fixed tendon: acts through the joints
       if (m->tendon_type[t] == mjTENDON_FIXED) {
@@ -3280,16 +3300,17 @@ void mj_rnePostConstraint(const mjModel* m, mjData* d) {
 
       // ten_frc += spring and damper (direct -T for cables avoids -S + (S - T) cancellation)
       mjtNum frc;
-      if (mj_tendonCable(m, d, t, &frc, NULL, NULL, NULL, NULL)) {
+      if (mj_indexedCable(m, d, t, &frc, NULL, NULL, NULL, NULL, tendon_index)) {
         ten_frc[t] += frc;
       } else {
         mjtNum frc_spring, frc_damper;
-        mj_tendonSpringDamper(m, d, t, &frc_spring, &frc_damper);
+        mj_tendonSpringDamper(m, d, t, &frc_spring, &frc_damper, tendon_index);
         ten_frc[t] += frc_spring + frc_damper;
       }
 
       // ten_frc -= armature * tendon acceleration: reaction of the armature inertia
-      mjtNum armature = m->tendon_armature[t] + mj_actuatorArmature(m, mjOBJ_TENDON, t);
+      mjtNum armature = m->tendon_armature[t]
+                        + mj_indexedArmature(m, mjOBJ_TENDON, t, tendon_index);
       if (armature) {
         mjtNum acc = mj_tendonDot(m, d, t, d->qvel);
         int end = m->ten_J_rowadr[t] + m->ten_J_rownnz[t];
@@ -3348,13 +3369,18 @@ void mj_tendonBias(const mjModel* m, mjData* d, mjtNum* qfrc) {
   int ntendon = m->ntendon;
 
   // add bias term due to tendon armature
+  const int* tendon_index = NULL;
+  if (mj_useActuatorIndex(m, d, mjOBJ_TENDON)) {
+    mj_markStack(d);
+    tendon_index = mj_indexActuators(m, d, mjOBJ_TENDON);
+  }
   for (int i=0; i < ntendon; i++) {
     // skip sleeping tendon
     if (sleep && mj_tendonSleepState(m, d, i) == mjS_ASLEEP) {
       continue;
     }
 
-    mjtNum armature = m->tendon_armature[i] + mj_actuatorArmature(m, mjOBJ_TENDON, i);
+    mjtNum armature = m->tendon_armature[i] + mj_indexedArmature(m, mjOBJ_TENDON, i, tendon_index);
 
     // no armature: skip
     if (!armature) {
@@ -3381,5 +3407,8 @@ void mj_tendonBias(const mjModel* m, mjData* d, mjtNum* qfrc) {
         qfrc[dof] += coef * ten_J[j];
       }
     }
+  }
+  if (tendon_index) {
+    mj_freeStack(d);
   }
 }

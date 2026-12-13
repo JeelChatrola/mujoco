@@ -227,6 +227,17 @@ MJAPI void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum res
 // count the number of length limit violations for tendon i (0, 1 or 2)
 int mj_tendonLimit(const mjModel* m, const mjtNum* ten_length, int i);
 
+// build ordered actuator lists for a loop over joints or tendons when repeated scans are costly
+int mj_useActuatorIndex(const mjModel* m, const mjData* d, mjtObj type);
+const int* mj_indexActuators(const mjModel* m, mjData* d, mjtObj type);
+
+// evaluate contributions using optional lists made by mj_indexActuators
+mjtNum mj_indexedDamping(const mjModel* m, mjtObj type, int id, mjtNum poly[mjNPOLY],
+                         const int* index);
+mjtNum mj_indexedArmature(const mjModel* m, mjtObj type, int id, const int* index);
+int mj_indexedCable(const mjModel* m, const mjData* d, int i, mjtNum* frc, mjtNum* frc_spring,
+                    mjtNum* frc_damper, mjtNum* dTdx, mjtNum* dTdv, const int* index);
+
 // cable (spatial tendon i with spring range [0, L], L > 0): pull-only spring-damper forces and
 // tension derivatives w.r.t. length and velocity (all outputs optional); return 0 if not a cable
 MJAPI int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
@@ -234,7 +245,7 @@ MJAPI int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
 
 // compute spring and damper forces along tendon i, zero when disabled
 void mj_tendonSpringDamper(const mjModel* m, const mjData* d, int i,
-                           mjtNum* frc_spring, mjtNum* frc_damper);
+                           mjtNum* frc_spring, mjtNum* frc_damper, const int* index);
 
 // return actuator damping contribution to joint or tendon
 MJAPI mjtNum mj_actuatorDamping(const mjModel* m, mjtObj type, int id, mjtNum poly[mjNPOLY]);

@@ -2101,11 +2101,11 @@ int mj_hasEulerDamping(const mjModel* m, const int* index, int nv) {
 
 
 // velocity derivative of joint and actuator damping force for one dof
-mjtNum mj_dofDampingDeriv(const mjModel* m, const mjData* d, int dof) {
+mjtNum mj_dofDampingDeriv(const mjModel* m, const mjData* d, int dof, const int* index) {
   mjtNum poly[mjNPOLY];
   mju_copy(poly, m->dof_dampingpoly + mjNPOLY*dof, mjNPOLY);
   mjtNum damping = m->dof_damping[dof] +
-                   mj_actuatorDamping(m, mjOBJ_JOINT, m->dof_jntid[dof], poly);
+                   mj_indexedDamping(m, mjOBJ_JOINT, m->dof_jntid[dof], poly, index);
   return mjd_xPolyForce(damping, poly, d->qvel[dof], mjNPOLY, 1);
 }
 
@@ -2145,9 +2145,18 @@ void mj_EulerSkip(const mjModel* m, mjData* d, int skipfactor) {
       }
 
       // qH += h*diag(B)
+      const int* joint_index = NULL;
+      if (mj_useActuatorIndex(m, d, mjOBJ_JOINT)) {
+        mj_markStack(d);
+        joint_index = mj_indexActuators(m, d, mjOBJ_JOINT);
+      }
       for (int v=0; v < nv; v++) {
         int i = sleep_filter ? dof_awake_ind[v] : v;
-        d->qH[m->M_rowadr[i]+m->M_rownnz[i]-1] += m->opt.timestep * mj_dofDampingDeriv(m, d, i);
+        d->qH[m->M_rowadr[i]+m->M_rownnz[i]-1] +=
+            m->opt.timestep * mj_dofDampingDeriv(m, d, i, joint_index);
+      }
+      if (joint_index) {
+        mj_freeStack(d);
       }
 
       // factorize in-place; warn if a near-singular pivot was clamped

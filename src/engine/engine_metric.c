@@ -4951,16 +4951,24 @@ static void effDiagDamp(const mjModel* m, mjData* d) {
   mjtNum h = m->opt.timestep;
   int damper = !mjDISABLED(mjDSBL_DAMPER);
 
+  const int* joint_index = NULL;
+  if (mj_useActuatorIndex(m, d, mjOBJ_JOINT)) {
+    mj_markStack(d);
+    joint_index = mj_indexActuators(m, d, mjOBJ_JOINT);
+  }
   for (int i=0; i < nv; i++) {
     mjtNum damp_deriv = 0;
     if (damper) {
       mjtNum poly[mjNPOLY];
       mju_copy(poly, m->dof_dampingpoly + mjNPOLY*i, mjNPOLY);
       mjtNum damping = m->dof_damping[i]
-                       + mj_actuatorDamping(m, mjOBJ_JOINT, m->dof_jntid[i], poly);
+                       + mj_indexedDamping(m, mjOBJ_JOINT, m->dof_jntid[i], poly, joint_index);
       damp_deriv = mju_max(0, mjd_xPolyForce(damping, poly, d->qvel[i], mjNPOLY, 1));
     }
     d->efm_diag[i] = h*damp_deriv + h*d->efm_ck[i];
+  }
+  if (joint_index) {
+    mj_freeStack(d);
   }
 }
 
@@ -5191,11 +5199,16 @@ void mj_effShift(const mjModel* m, mjData* d) {
 
   // tendon values: stiffness at the current deadband displacement, damping at the current
   // tendon velocity, both clamped PSD-safe, mirroring the passive-force expressions
+  const int* tendon_index = NULL;
+  if (mj_useActuatorIndex(m, d, mjOBJ_TENDON)) {
+    mj_markStack(d);
+    tendon_index = mj_indexActuators(m, d, mjOBJ_TENDON);
+  }
   for (int t=0; t < d->nefmT; t++) {
     int i = d->efm_tid[t];
 
     mjtNum k = 0, b = 0, dTdx, dTdv;
-    if (mj_tendonCable(m, d, i, NULL, NULL, NULL, &dTdx, &dTdv)) {
+    if (mj_indexedCable(m, d, i, NULL, NULL, NULL, &dTdx, &dTdv, tendon_index)) {
       k = mju_max(0, dTdx);
       b = mju_max(0, dTdv);
     } else {
@@ -5216,7 +5229,8 @@ void mj_effShift(const mjModel* m, mjData* d) {
       if (!mjDISABLED(mjDSBL_DAMPER)) {
         mjtNum dpoly[mjNPOLY];
         mju_copy(dpoly, m->tendon_dampingpoly + mjNPOLY*i, mjNPOLY);
-        mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, dpoly);
+        mjtNum damping = m->tendon_damping[i]
+                         + mj_indexedDamping(m, mjOBJ_TENDON, i, dpoly, tendon_index);
         b = mju_max(0, mjd_xPolyForce(damping, dpoly, d->ten_velocity[i], mjNPOLY, 1));
       }
     }
@@ -5232,6 +5246,9 @@ void mj_effShift(const mjModel* m, mjData* d) {
         d->efm_c[m->ten_J_colind[j]] -= ckv * d->ten_J[j];
       }
     }
+  }
+  if (tendon_index) {
+    mj_freeStack(d);
   }
 
 

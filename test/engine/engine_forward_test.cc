@@ -4008,6 +4008,90 @@ TEST_F(ActuatorDampingTest, UtilityFunctionValues) {
   EXPECT_EQ(mj_actuatorArmature(m.get(), mjOBJ_JOINT, 0), 75);
 }
 
+// Several interleaved motors contribute to each joint and tendon. Compare each copy
+// with a single body, where the direct scan is cheaper than building actuator lists.
+TEST_F(ActuatorDampingTest, SharedActuatorTargets) {
+  auto make_model = [](int n) {
+    std::string bodies, tendons, motors;
+    for (int i = 0; i < n; ++i) {
+      std::string id = std::to_string(i);
+      bodies += "<body><joint type='slide' name='j" + id + "' axis='1 0 0'/>"
+                "<geom size='.2' mass='2' contype='0' conaffinity='0'/>"
+                "<site name='s" + id + "' pos='1 .5 0'/></body>";
+      tendons += "<spatial name='t" + id + "' stiffness='3' springlength='0 .7'>"
+                 "<site site='base'/><site site='s" + id + "'/></spatial>";
+    }
+    for (int k = 0; k < 3; ++k) {
+      for (int i = n - 1; i >= 0; --i) {
+        std::string id = std::to_string(i);
+        std::string trn = k == 1 ? "jointinparent" : "joint";
+        std::string prop = k == 2 ? "/>" : " damping='.25 .125' armature='.02'/>";
+        motors += "<motor " + trn + "='j" + id + "' gear='1.2'" + prop;
+        motors += "<motor tendon='t" + id + "' gear='-2.3'" + prop;
+      }
+    }
+    return LoadModelFromString(
+        "<mujoco><option gravity='0 0 0' jacobian='sparse'/>"
+        "<worldbody><site name='base'/>" + bodies + "</worldbody><tendon>" + tendons +
+        "</tendon><actuator>" + motors + "</actuator></mujoco>");
+  };
+
+  constexpr int n = 19;
+  MjModelPtr one = make_model(1), many = make_model(n);
+  ASSERT_THAT(one.get(), NotNull());
+  ASSERT_THAT(many.get(), NotNull());
+  MjDataPtr ref = MakeData(one), d = MakeData(many);
+
+  // Change gears and newly enable initially zero contributions without changing connectivity.
+  for (mjModel* m : {one.get(), many.get()}) {
+    for (int k = 0; k < m->nactuator; ++k) {
+      int group = k / (2*m->nv);
+      m->actuator_gear[6*m->actuator_outadr[k]] += 0.13 * group;
+      if (group == 2) {
+        m->actuator_damping[k] = .17;
+        m->actuator_armature[k] = .037;
+      }
+    }
+  }
+
+  for (int integrator : {mjINT_EULER, mjINT_IMPLICITFAST, mjINT_IMPLICIT, mjINT_DISCRETE}) {
+    one->opt.integrator = many->opt.integrator = integrator;
+    mj_resetData(one.get(), ref.get());
+    mj_resetData(many.get(), d.get());
+    ref->qvel[0] = .25;
+    mju_fill(d->qvel, .25, n);
+    for (int step = 0; step < 3; ++step) {
+      mj_step(one.get(), ref.get());
+      mj_step(many.get(), d.get());
+      mj_rnePostConstraint(one.get(), ref.get());
+      mj_rnePostConstraint(many.get(), d.get());
+      EXPECT_EQ(d->pstack, 0);
+      for (int i = 0; i < n; ++i) {
+        EXPECT_MJTNUM_EQ(d->qfrc_damper[i], ref->qfrc_damper[0]);
+        EXPECT_MJTNUM_EQ(d->M[many->M_rowadr[i]], ref->M[0]);
+        EXPECT_MJTNUM_EQ(d->qacc[i], ref->qacc[0]);
+        EXPECT_MJTNUM_EQ(d->qvel[i], ref->qvel[0]);
+        for (int j = 0; j < 6; ++j) {
+          EXPECT_MJTNUM_EQ(d->cfrc_ext[6*(i+1)+j], ref->cfrc_ext[6+j]);
+        }
+      }
+    }
+  }
+
+  // An arena with no space for the optional lists must still support the direct scan.
+  mj_passive(many.get(), d.get());
+  std::vector<mjtNum> expected(d->qfrc_damper, d->qfrc_damper + n);
+  mj_markStack(d.get());
+  size_t available = d->narena - d->parena - d->pstack;
+  ASSERT_GT(available, 512u);
+  mj_stackAllocByte(d.get(), available - 512, 1);
+  mj_passive(many.get(), d.get());
+  mj_freeStack(d.get());
+  for (int i = 0; i < n; ++i) {
+    EXPECT_EQ(d->qfrc_damper[i], expected[i]);
+  }
+}
+
 TEST_F(ActuatorDampingTest, NonlinearDamping) {
   static constexpr char xml[] = R"(
   <mujoco>

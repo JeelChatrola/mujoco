@@ -50,14 +50,23 @@ static void mj_setM0(mjModel* m, mjData* d) {
     }
   }
 
+  const int* joint_index = NULL;
+  if (mj_useActuatorIndex(m, d, mjOBJ_JOINT)) {
+    mj_markStack(d);
+    joint_index = mj_indexActuators(m, d, mjOBJ_JOINT);
+  }
   for (int i=0; i < nv; i++) {
     // precompute buf = crb_body_i * cdof_i
     mjtNum buf[6];
     mju_mulInertVec(buf, crb+10*m->dof_bodyid[i], d->cdof+6*i);
 
     // dof_M0(i) = armature inertia + cdof_i * (crb_body_i * cdof_i)
-    mjtNum armature = m->dof_armature[i] + mj_actuatorArmature(m, mjOBJ_JOINT, m->dof_jntid[i]);
+    mjtNum armature = m->dof_armature[i]
+                      + mj_indexedArmature(m, mjOBJ_JOINT, m->dof_jntid[i], joint_index);
     m->dof_M0[i] = armature + mju_dot(d->cdof+6*i, buf, 6);
+  }
+  if (joint_index) {
+    mj_freeStack(d);
   }
 }
 

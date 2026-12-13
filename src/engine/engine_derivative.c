@@ -5766,6 +5766,11 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
   }
 
   // dof damping
+  const int* joint_index = NULL;
+  if (mj_useActuatorIndex(m, d, mjOBJ_JOINT)) {
+    mj_markStack(d);
+    joint_index = mj_indexActuators(m, d, mjOBJ_JOINT);
+  }
   int nv = m->nv;
   int nv_awake = sleep_filter ? d->nv_awake : nv;
   for (int j = 0; j < nv_awake; j++) {
@@ -5773,15 +5778,24 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
     mjtNum v = d->qvel[i];
     mjtNum poly[mjNPOLY];
     mju_copy(poly, m->dof_dampingpoly + mjNPOLY*i, mjNPOLY);
-    mjtNum damping = m->dof_damping[i] + mj_actuatorDamping(m, mjOBJ_JOINT, m->dof_jntid[i], poly);
+    mjtNum damping = m->dof_damping[i]
+                     + mj_indexedDamping(m, mjOBJ_JOINT, m->dof_jntid[i], poly, joint_index);
     int adr = m->D_rowadr[i] + m->D_diag[i];
     d->qDeriv[adr] -= mjd_xPolyForce(damping, poly, v, mjNPOLY, 1);
+  }
+  if (joint_index) {
+    mj_freeStack(d);
   }
 
   // flex_edgedamping is intentionally omitted: qDeriv uses tree-only D sparsity, which drops
   // off-diagonal blocks between flexcomp vertex trees and would break translational invariance
 
   // tendon damping
+  const int* tendon_index = NULL;
+  if (mj_useActuatorIndex(m, d, mjOBJ_TENDON)) {
+    mj_markStack(d);
+    tendon_index = mj_indexActuators(m, d, mjOBJ_TENDON);
+  }
   int ntendon = m->ntendon;
   for (int i=0; i < ntendon; i++) {
     // skip tendon in one or two sleeping trees
@@ -5800,13 +5814,14 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
     }
 
     mjtNum B, dTdv;
-    if (mj_tendonCable(m, d, i, NULL, NULL, NULL, NULL, &dTdv)) {
+    if (mj_indexedCable(m, d, i, NULL, NULL, NULL, NULL, &dTdv, tendon_index)) {
       B = -dTdv;
     } else {
       mjtNum v = d->ten_velocity[i];
       mjtNum poly[mjNPOLY];
       mju_copy(poly, m->tendon_dampingpoly+mjNPOLY*i, mjNPOLY);
-      mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, poly);
+      mjtNum damping = m->tendon_damping[i]
+                       + mj_indexedDamping(m, mjOBJ_TENDON, i, poly, tendon_index);
       B = -mjd_xPolyForce(damping, poly, v, mjNPOLY, 1);
     }
 
@@ -5817,6 +5832,9 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
     // add sparse
     addJTBJSparse(m, d->qDeriv, d->ten_J, &B, 1, i,
                   m->ten_J_rownnz, m->ten_J_rowadr, m->ten_J_colind);
+  }
+  if (tendon_index) {
+    mj_freeStack(d);
   }
 }
 
