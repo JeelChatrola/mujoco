@@ -102,6 +102,10 @@ MJAPI void mj_jacGeom(const mjModel* m, const mjData* d,
 MJAPI void mj_jacSite(const mjModel* m, const mjData* d,
                       mjtNum* jacp, mjtNum* jacr, int site);
 
+// project a global wrench onto the relative site Jacobian, returning the nonzero moment count
+int mj_projectSiteWrench(const mjModel* m, const mjData* d, int site, int refsite,
+                         const mjtNum wrench[6], mjtNum* moment, int* colind);
+
 // compute translation Jacobian of point, and rotation Jacobian of axis
 MJAPI void mj_jacPointAxis(const mjModel* m, mjData* d,
                            mjtNum* jacPoint, mjtNum* jacAxis,

@@ -1845,99 +1845,32 @@ void mj_transmission(const mjModel* m, mjData* d) {
       }
       break;
 
-    case mjTRN_SITE:                    // site
-      // get site translation (jac) and rotation (jacS) Jacobians in global frame
-      mj_jacSite(m, d, jac, jacS, id);
-
-      // clear length
+    case mjTRN_SITE: {                  // site
+      int refid = m->actuator_trnid[2*i+1];
       length[out] = 0;
 
-      if (!moment_row) moment_row = mjSTACKALLOC(d, nv, mjtNum);
-
-      // reference site undefined
-      if (m->actuator_trnid[2*i+1] == -1) {
-        // wrench: gear expressed in global frame
-        mjtNum wrench[6];
-        mji_mulMatVec3(wrench, d->site_xmat+9*id, gear);      // translation
-        mji_mulMatVec3(wrench+3, d->site_xmat+9*id, gear+3);  // rotation
-
-        // moment: global Jacobian projected on wrench
-        mju_mulMatTVec(moment_row, jac, wrench, 3, nv);       // translation
-        mju_mulMatTVec(jac, jacS, wrench+3, 3, nv);           // rotation
-        mju_addTo(moment_row, jac, nv);                       // add the two
-      }
-
-      // reference site defined
-      else {
-        int refid = m->actuator_trnid[2*i+1];
-        if (!jacref) jacref = mjSTACKALLOC(d, 3*nv, mjtNum);
-
-        // find common ancestral dof, if any
-        int dofadr_common = commonDofAncestor(m, m->site_bodyid[id], m->site_bodyid[refid]);
-
-        // clear moment
-        mju_zero(moment_row, nv);
-
-        // translational transmission
+      // relative translation and rotation in the reference frame
+      if (refid >= 0) {
+        mjtNum vec[3];
         if (!mju_isZero(gear, 3)) {
-          // vec: site position in reference site frame
-          mjtNum vec[3];
           mju_sub3(vec, d->site_xpos+3*id, d->site_xpos+3*refid);
           mju_mulMatTVec3(vec, d->site_xmat+9*refid, vec);
-
-          // length: dot product with gear
           length[out] += mju_dot3(vec, gear);
-
-          // jacref: global Jacobian of reference site
-          mj_jacSite(m, d, jacref, NULL, refid);
-
-          // subtract jacref from jac
-          mju_subFrom(jac, jacref, 3*nv);
-
-          // if common ancestral dof was found, clear the columns of its parental chain
-          clearDofAncestorCols(m, jac, nv, dofadr_common);
-
-          // wrench: translational gear expressed in global frame
-          mjtNum wrench[3];
-          mji_mulMatVec3(wrench, d->site_xmat+9*refid, gear);
-
-          // moment: global Jacobian projected on wrench
-          mju_mulMatTVec(moment_row, jac, wrench, 3, nv);
         }
-
-        // rotational transmission
         if (!mju_isZero(gear+3, 3)) {
-          // convert difference to expmap (axis-angle)
-          mjtNum vec[3];
           mju_subQuat(vec, d->site_xquat+4*id, d->site_xquat+4*refid);
-
-          // add length: dot product with gear
           length[out] += mju_dot3(vec, gear+3);
-
-          // jacref: global rotational Jacobian of reference site
-          mj_jacSite(m, d, NULL, jacref, refid);
-
-          // subtract jacref from jacS
-          mju_subFrom(jacS, jacref, 3*nv);
-
-          // if common ancestral dof was found, clear the columns of its parental chain
-          clearDofAncestorCols(m, jacS, nv, dofadr_common);
-
-          // wrench: rotational gear expressed in global frame
-          mjtNum wrench[3];
-          mji_mulMatVec3(wrench, d->site_xmat+9*refid, gear+3);
-
-          // global Jacobian projected on wrench, add to moment
-          // reuse jac as temporary storage
-          mju_mulMatTVec(jac, jacS, wrench, 3, nv);
-          mju_addTo(moment_row, jac, nv);
         }
       }
 
-      // sparsity (compress)
-      rownnz[out] = compressMomentRow(moment+adr, colind+adr, moment_row, nv, 1);
-
+      // express gear in the global frame and project onto the relative site Jacobian
+      const mjtNum* mat = d->site_xmat + 9*(refid < 0 ? id : refid);
+      mjtNum wrench[6];
+      mji_mulMatVec3(wrench, mat, gear);
+      mji_mulMatVec3(wrench+3, mat, gear+3);
+      rownnz[out] = mj_projectSiteWrench(m, d, id, refid, wrench, moment+adr, colind+adr);
       break;
+    }
 
     case mjTRN_BODY:                  // body (adhesive contacts)
       // cannot compute meaningful length, set to 0
