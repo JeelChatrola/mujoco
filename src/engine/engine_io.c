@@ -768,18 +768,13 @@ void mj_makeBSparse(int nv, int nbody, int nB,
     mjERROR("rownnz[0] different from nv");
   }
 
-  // add dofs in ancestors bodies
-  for (int i = 0; i < nbody; i++) {
-    int j = body_parentid[i];
-    while (j > 0) {
-      B_rownnz[i] += body_dofnum[j];
-      j = body_parentid[j];
-    }
-  }
-
-  // compute rowadr
+  // Reserve a prefix for ancestor dofs. Parents precede their children.
+  count[0] = 0;
   B_rowadr[0] = 0;
   for (int i = 1; i < nbody; i++) {
+    int par = body_parentid[i];
+    count[i] = count[par] + body_dofnum[par];
+    B_rownnz[i] += count[i];
     B_rowadr[i] = B_rowadr[i-1] + B_rownnz[i-1];
   }
 
@@ -788,50 +783,31 @@ void mj_makeBSparse(int nv, int nbody, int nB,
     mjERROR("sum of rownnz different from nB");
   }
 
-  // clear incremental row counts
-  mju_zeroInt(count, nbody);
-
-  // add subtree dofs to colind
-  for (int i = nbody - 1; i > 0; i--) {
-    // add this body's dofs to subtree
-    for (int n = 0; n < body_dofnum[i]; n++) {
-      B_colind[B_rowadr[i] + count[i]] = body_dofadr[i] + n;
-      count[i]++;
+  // Dofs are numbered in body order, so every append is already sorted.
+  for (int i = 1; i < nbody; i++) {
+    // The parent's row starts with the ancestor dofs followed by its own.
+    // Copy just this prefix, excluding previously visited sibling subtrees.
+    if (count[i]) {
+      mju_copyInt(B_colind + B_rowadr[i], B_colind + B_rowadr[body_parentid[i]], count[i]);
     }
 
-    // add body subtree to parent
-    int par = body_parentid[i];
-    for (int n = 0; n < count[i]; n++) {
-      B_colind[B_rowadr[par] + count[par]] = B_colind[B_rowadr[i] + n];
-      count[par]++;
-    }
-  }
-
-  // add all ancestor dofs
-  for (int i = 0; i < nbody; i++) {
-    int par = body_parentid[i];
-    while (par > 0) {
-      // add ancestor body dofs
-      for (int n = 0; n < body_dofnum[par]; n++) {
-        B_colind[B_rowadr[i] + count[i]] = body_dofadr[par] + n;
-        count[i]++;
+    // Append this body's dofs to its row and each ancestor's, including the world.
+    int num = body_dofnum[i];
+    if (num) {
+      for (int b = i; ; b = body_parentid[b]) {
+        int adr = B_rowadr[b] + count[b];
+        for (int j = 0; j < num; j++) {
+          B_colind[adr+j] = body_dofadr[i] + j;
+        }
+        count[b] += num;
+        if (!b) break;
       }
-
-      // advance to parent
-      par = body_parentid[par];
     }
   }
 
-  // process all bodies
   for (int i = 0; i < nbody; i++) {
-    // make sure cnt = rownnz; SHOULD NOT OCCUR
     if (B_rownnz[i] != count[i]) {
       mjERROR("cnt different from rownnz");
-    }
-
-    // sort colind in each row
-    if (count[i] > 1) {
-      mju_insertionSortInt(B_colind + B_rowadr[i], count[i]);
     }
   }
 }
