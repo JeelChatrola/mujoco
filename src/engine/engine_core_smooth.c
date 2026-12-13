@@ -896,6 +896,33 @@ static inline mjtNum jacDotDir(const mjtNum cdof[6], const mjtNum off[3], const 
 }
 
 
+// Last column at or before dof in a sorted tendon row, or -1 if there is none.
+// Use the column offset directly for contiguous rows, binary search across gaps.
+static inline int tendonColumn(const int* colind, int nnz, int dof) {
+  if (!nnz || dof < colind[0]) {
+    return -1;
+  }
+  int last = nnz - 1;
+  if (dof >= colind[last]) {
+    return last;
+  }
+  if (colind[last] - colind[0] == last) {
+    return dof - colind[0];
+  }
+
+  int lo = 0, hi = last;
+  while (lo + 1 < hi) {
+    int mid = lo + (hi-lo)/2;
+    if (colind[mid] <= dof) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+
 // walk dof chain *da_ptr descending while > limit, projecting cdof onto dir into Ji;
 // ten_J_colind is a sorted superset of every segment's non-common dof chain so a single cursor
 // ci suffices (unindexed dofs are silently skipped, matching mju_combineSparseInc)
@@ -911,8 +938,14 @@ static inline int tendonWalkChain(const mjModel* m, mjData* d, int adr,
   while (da > limit) {
     int cur = da;
     da = dof_parent[cur];
-    while (ci >= 0 && colind[ci] > cur) {
-      ci--;
+    // Adjacent links usually share a short run. Jump over unrelated branches
+    // instead of restarting a linear scan at the end of the row for every segment.
+    if (ci >= 16 && colind[ci-16] > cur) {
+      ci = tendonColumn(colind, ci-16, cur);
+    } else {
+      while (ci >= 0 && colind[ci] > cur) {
+        ci--;
+      }
     }
     if (ci < 0) {
       return -1;
@@ -1253,10 +1286,13 @@ void mj_tendon(const mjModel* m, mjData* d) {
         // add to length
         L[i] += m->wrap_prm[adr+j] * d->qpos[m->jnt_qposadr[k]];
 
-        mjtNum coef = 1;
-        int dofadr = m->jnt_dofadr[k];
-        mju_combineSparseInc(J + rowadr[i], &coef, m->nv, 1, m->wrap_prm[adr+j],
-                             rownnz[i], 1, colind + rowadr[i], &dofadr);
+        // The wrap order need not match the sorted Jacobian columns.
+        int dof = m->jnt_dofadr[k];
+        const int* cols = colind + rowadr[i];
+        int pos = j < rownnz[i] && cols[j] == dof ? j : tendonColumn(cols, rownnz[i], dof);
+        if (pos >= 0 && cols[pos] == dof) {
+          J[rowadr[i]+pos] += m->wrap_prm[adr+j];
+        }
       }
 
       continue;

@@ -2572,6 +2572,47 @@ vector<mjtNum> TendonJacobian(const mjModel* m, const mjData* d, int tendon) {
   return row;
 }
 
+// Wide, gapped Jacobian rows with wrap order alternating between opposite ends.
+TEST_F(CoreSmoothTest, TendonColumnsAcrossBranches) {
+  string bodies, fixed, path;
+  constexpr int n = 43;
+  vector<mjtNum> fixed_expected(2*n), path_expected(2*n);
+  int previous = -1;
+  for (int i = 0; i < n; ++i) {
+    string index = std::to_string(i);
+    bodies += "<body pos='" + std::to_string(i+1) + " 0 0'>"
+              "<joint name='j" + index + "' type='slide' axis='1 0 0'/>"
+              "<geom size='.1'/><site name='s" + index + "'/></body>"
+              "<body><joint/><geom size='.1'/></body>";
+    int k = i%2 ? n-1-i/2 : i/2;
+    fixed += "<joint joint='j" + std::to_string(k) + "' coef='" + std::to_string(i+1) + "'/>";
+    path += "<site site='s" + std::to_string(k) + "'/>";
+    fixed_expected[2*k] = i + 1;
+    int direction = k > previous ? 1 : -1;
+    path_expected[2*k] += direction;
+    if (previous >= 0) path_expected[2*previous] -= direction;
+    previous = k;
+  }
+  string xml = "<mujoco><worldbody><site name='anchor'/>" + bodies +
+               "</worldbody><tendon><fixed>" + fixed +
+               "</fixed><spatial><site site='anchor'/>" + path +
+               "</spatial></tendon></mujoco>";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  mj_tendon(m.get(), d.get());
+  ASSERT_EQ(m->ten_J_rownnz[0], n);
+  ASSERT_EQ(m->ten_J_rownnz[1], n);
+  EXPECT_EQ(TendonJacobian(m.get(), d.get(), 0), fixed_expected);
+  vector<mjtNum> actual = TendonJacobian(m.get(), d.get(), 1);
+  for (int i = 0; i < 2*n; ++i) {
+    EXPECT_NEAR(actual[i], path_expected[i], MjTol(1e-14, 1e-6)) << i;
+  }
+}
+
 // the number of turns is found from the hinge angle alone: over many turns in
 // both directions, through full payout, with the load moving, the length is
 // that of the path whose winding angle is tracked from step to step
