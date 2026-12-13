@@ -1702,6 +1702,92 @@ static inline void ray_updateGeom(const mjModel* m, const mjData* d, int g,
 }
 
 
+// Remove boxes strictly behind one large, visible box face before tracing many rays.
+// All five half spaces are in world coordinates relative to the common ray origin.
+static int ray_cullHiddenBoxes(const mjModel* m, const mjData* d, const mjtNum pnt[3],
+                               raySortEntry* order, int n) {
+  int box = -1, axis = 0;
+  mjtNum score = 0.05;
+  mjtNum eye[3] = {0};
+
+  // Prefer a face that covers a large angle. Avoid edge-on or tiny occluders.
+  for (int i=0; i < n; i++) {
+    int g = order[i].gid;
+    const mjtNum* size = m->geom_size + 3*g;
+    mjtNum len = order[i].clen;
+    if (m->geom_type[g] != mjGEOM_BOX || !(len > mjMINVAL)) {
+      continue;
+    }
+    mjtNum delta[3], local[3];
+    mju_sub3(delta, pnt, d->geom_xpos + 3*g);
+    mju_mulMatTVec3(local, d->geom_xmat + 9*g, delta);
+    for (int j=0; j < 3; j++) {
+      mjtNum depth = mju_abs(local[j]) - size[j];
+      mjtNum span = mju_min(size[(j+1)%3], size[(j+2)%3]);
+      mjtNum weight = (span / len) * (depth / len);
+      if (depth > len/4 && weight > score && order[i].rpad >= mju_norm3(size)) {
+        score = weight;
+        box = g;
+        axis = j;
+        mju_copy3(eye, local);
+      }
+    }
+  }
+  if (box < 0) {
+    return n;
+  }
+
+  // At the face, a ray v has local coordinate eye[j] + depth * v[j] / dot(forward, v).
+  // Requiring this to be strictly inside both edges gives two planes per axis.
+  const mjtNum* mat = d->geom_xmat + 9*box;
+  const mjtNum* size = m->geom_size + 3*box;
+  mjtNum depth = mju_abs(eye[axis]) - size[axis];
+  mjtNum plane[5][3];
+  for (int k=0; k < 3; k++) {
+    plane[0][k] = eye[axis] > 0 ? -mat[3*k+axis] : mat[3*k+axis];
+  }
+  int f = 1;
+  for (int j=0; j < 3; j++) {
+    if (j == axis) continue;
+    for (int side=-1; side <= 1; side+=2) {
+      for (int k=0; k < 3; k++) {
+        plane[f][k] = (size[j] - side*eye[j])*plane[0][k] - side*depth*mat[3*k+j];
+      }
+      if (!(mju_normalize3(plane[f]) > mjMINVAL)) return n;
+      f++;
+    }
+  }
+
+  // A box is hidden only if its full support interval lies inside every plane.
+  // Keep near ties and grazing silhouettes on the normal intersection path.
+  int keep = 0;
+  for (int i=0; i < n; i++) {
+    int g = order[i].gid;
+    int hidden = g != box && m->geom_type[g] == mjGEOM_BOX;
+    if (hidden) {
+      mjtNum delta[3];
+      mju_sub3(delta, d->geom_xpos + 3*g, pnt);
+      mjtNum pad = 8*mjRAY_BOUNDEPS*(depth + order[i].clen + order[i].rpad);
+      for (int j=0; j < 5; j++) {
+        mjtNum normal[3];
+        mju_mulMatTVec3(normal, d->geom_xmat + 9*g, plane[j]);
+        mjtNum radius = mju_abs(normal[0])*m->geom_size[3*g] +
+                        mju_abs(normal[1])*m->geom_size[3*g+1] +
+                        mju_abs(normal[2])*m->geom_size[3*g+2];
+        if (!(mju_dot3(plane[j], delta) > (j ? 0 : depth) + radius + pad)) {
+          hidden = 0;
+          break;
+        }
+      }
+    }
+    if (!hidden) {
+      order[keep++] = order[i];
+    }
+  }
+  return keep;
+}
+
+
 // collect and order candidate geoms once for all rays from pnt
 mjRayContext mji_prepareRays(const mjModel* m, mjData* d, const mjtNum pnt[3],
                              const mjtByte* geomgroup, mjtBool flg_static, int bodyexclude,
@@ -1743,6 +1829,10 @@ mjRayContext mji_prepareRays(const mjModel* m, mjData* d, const mjtNum pnt[3],
     order[nbnd].rpad = rpad;
     order[nbnd].gid = g;
     nbnd++;
+  }
+
+  if (nbnd >= 16 && nray >= 256) {
+    nbnd = ray_cullHiddenBoxes(m, d, pnt, order, nbnd);
   }
 
   // sort bounded geoms front-to-back so near hits prune far blocks early;

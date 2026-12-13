@@ -1403,6 +1403,55 @@ TEST_F(RayTest, RayHfieldGridWalkParity) {
   }
 }
 
+TEST_F(RayTest, MultiRayBoxOcclusion) {
+  // A tied front face, a stack of hidden boxes and one peeking out on the right.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="box" size=".9 .7 .05" group="1"/>
+      <geom type="box" size=".9 .7 .05" group="1"/>
+      <replicate count="24" offset="0 0 -.05">
+        <geom type="box" pos="0 0 -.05" size=".9 .7 .05"/>
+      </replicate>
+      <geom type="box" pos="1 0 -.25" size=".2 .4 .1" euler="10 0 16"/>
+      <geom type="box" pos="0 0 1" size=".8 .8 .05" rgba="0 0 0 0"/>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  constexpr int kN = 301;
+  mjtNum vec[3*kN], dist[kN], normal[3*kN];
+  int gid[kN];
+  for (int i=0; i < kN; i++) {
+    vec[3*i] = (i-150) * mjtNum(0.01);
+    vec[3*i+1] = 0;
+    vec[3*i+2] = mjtNum(-1.95);
+  }
+  for (int front : {0, 1}) {
+    mjtByte group[mjNGROUP] = {1, static_cast<mjtByte>(front)};
+    for (mjtNum offset : {mjtNum(0), mjtNum(0.6)}) {
+      mjtNum pnt[3] = {offset, 0, 2};
+      mj_multiRay(m.get(), d.get(), pnt, vec, group, 1, -1, gid, dist, normal, kN, mjMAXVAL);
+      EXPECT_EQ(gid[150], front ? 0 : 2);
+      for (int i=0; i < kN; i++) {
+        int expected_id;
+        mjtNum expected_normal[3];
+        mjtNum expected = mj_ray(m.get(), d.get(), pnt, vec + 3*i, group, 1, -1,
+                                 &expected_id, expected_normal);
+        EXPECT_EQ(gid[i], expected_id) << i;
+        EXPECT_EQ(dist[i], expected) << i;
+        EXPECT_THAT(std::vector<mjtNum>(normal+3*i, normal+3*i+3),
+                    ::testing::ElementsAreArray(expected_normal)) << i;
+      }
+    }
+  }
+}
+
 TEST_F(RayTest, MultiRayParityAndEdgeCases) {
   // Empty model (ngeom == 0) and zero-ray calls.
   {
