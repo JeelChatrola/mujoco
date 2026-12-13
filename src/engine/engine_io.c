@@ -432,6 +432,10 @@ void mjv_copyModel(mjModel* dest, const mjModel* src) {
 }
 
 
+// translate between legacy dense and current compact SO3 moment capacities
+static mjtSize binaryMomentSize(const mjModel* m, int saving);
+
+
 // save model to binary file, or memory buffer of szbuf>0
 void mj_saveModel(const mjModel* m, const char* filename, void* buffer, mjtSize buffer_sz) {
   mjtSize ptrbuf = 0;
@@ -459,7 +463,10 @@ void mj_saveModel(const mjModel* m, const char* filename, void* buffer, mjtSize 
 
   // write standard header, info, options, buffer (omit pointers)
   bufwrite(header, sizeof(header), buffer_sz, buffer, &ptrbuf);
-  #define X(name) bufwrite(&m->name, sizeof(m->name), buffer_sz, buffer, &ptrbuf);
+  mjtSize nJmom = binaryMomentSize(m, /*saving=*/1);
+  #define X(name)                                                                     \
+    bufwrite(offsetof(mjModel, name) == offsetof(mjModel, nJmom) ? &nJmom : &m->name, \
+             sizeof(m->name), buffer_sz, buffer, &ptrbuf);
   MJMODEL_SIZES
   #undef X
   bufwrite((void*)&m->opt, sizeof(mjOption), buffer_sz, buffer, &ptrbuf);
@@ -627,6 +634,7 @@ mjModel* mj_loadModelBuffer(const void* buffer, mjtSize buffer_sz) {
     return NULL;
   }
 
+  m->nJmom = binaryMomentSize(m, /*saving=*/0);
   return m;
 }
 
@@ -2010,10 +2018,11 @@ static const char* validateHistory(int nsample, int dim, int adr, mjtSize nhisto
 // return an upper bound on the number of non-zeros written to actuator_moment by mj_transmission,
 // -1 if a transmission or the output rows of an actuator are invalid: each actuator has as many
 // output rows as its transmission writes, with no gaps between actuators;
-// assumes that the other references of the model were already validated
-static mjtSize momentSize(const mjModel* m) {
+// assumes that the other references of the model were already validated;
+// optionally report the capacity with three dense rows per relative orientation servo
+static mjtSize momentSize(const mjModel* m, mjtSize* dense) {
   int nv = m->nv;
-  mjtSize count = 0, outadr = 0;
+  mjtSize count = 0, outadr = 0, extra = 0;
   int valid = 1;
 
   for (int i=0; valid && i < m->nactuator; i++) {
@@ -2057,7 +2066,11 @@ static mjtSize momentSize(const mjModel* m) {
       b2 = (refid >= 0) ? m->site_bodyid[refid] : 0;
       valid = (b1 >= 0 && b2 >= 0);
       if (valid) {
-        count += (mjtSize)nrow * mj_mergeChain(m, NULL, b1, b2, /*flg_skipcommon=*/1);
+        int width = mj_mergeChain(m, NULL, b1, b2, /*flg_skipcommon=*/1);
+        count += (mjtSize)nrow * width;
+        if (dense && trntype == mjTRN_SO3) {
+          extra += 3 * (mjtSize)(nv - width);
+        }
       }
       break;
 
@@ -2075,7 +2088,36 @@ static mjtSize momentSize(const mjModel* m) {
     valid = 0;
   }
 
+  if (dense) {
+    *dense = count + extra;
+  }
   return valid ? count : -1;
+}
+
+
+// nJmom sizes mjData only. Preserve the MJB header expected by existing readers
+// and restore compact storage after validating the model. Leave custom sizes alone.
+static mjtSize binaryMomentSize(const mjModel* m, int saving) {
+  for (int i=0; i < m->nactuator; i++) {
+    if (m->actuator_trntype[i] != mjTRN_SO3 || m->actuator_trnid[2*i+1] < 0) {
+      continue;
+    }
+
+    // Loading already checked the references needed to walk the joint chains.
+    if (saving && mj_validateReferences(m)) {
+      break;
+    }
+    mjtSize dense;
+    mjtSize compact = momentSize(m, &dense);
+    if (saving && m->nJmom == compact && validSize(offsetof(mjModel, nJmom), dense)) {
+      return dense;
+    }
+    if (!saving && m->nJmom == dense) {
+      return compact;
+    }
+    break;
+  }
+  return m->nJmom;
 }
 
 
@@ -3696,7 +3738,7 @@ const char* mj_validateReferences(const mjModel* m) {
   }
 
   // actuator_moment is filled by mj_transmission without bounds checks
-  mjtSize nJmom = momentSize(m);
+  mjtSize nJmom = momentSize(m, NULL);
   if (nJmom < 0) {
     return "Invalid model: bad actuator transmission or output address.";
   }

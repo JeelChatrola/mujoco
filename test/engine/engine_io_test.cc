@@ -2394,6 +2394,27 @@ TEST_F(ValidateReferencesTest, SO3SiteMomentSize) {
   EXPECT_EQ(data->moment_rowadr[6], 12);
   EXPECT_EQ(data->moment_rowadr[8] + data->moment_rownnz[8], model->nJmom);
 
+  // Older readers check the dense capacity. The buffer itself has no moment
+  // entries, so loading it can still allocate compact rows for this engine.
+  std::vector<char> buffer(mj_sizeModel(model.get()));
+  mj_saveModel(model.get(), nullptr, buffer.data(), buffer.size());
+  EXPECT_EQ(buffer, SaveModelWithSize(model.get(), "nJmom", 6 * model->nv + 3));
+  EXPECT_EQ(model->nJmom, 15);
+  MjModelPtr loaded(mj_loadModelBuffer(buffer.data(), buffer.size()));
+  ASSERT_THAT(loaded.get(), NotNull());
+  EXPECT_EQ(loaded->nJmom, 15);
+  MjDataPtr reloaded_data = MakeData(loaded);
+  mj_forward(loaded.get(), reloaded_data.get());
+  EXPECT_EQ(reloaded_data->moment_rowadr[8] + reloaded_data->moment_rownnz[8], 15);
+
+  // Both compact and nonstandard padded headers retain their declared size.
+  for (int size : {15, 16}) {
+    buffer = SaveModelWithSize(model.get(), "nJmom", size);
+    MjModelPtr padded(mj_loadModelBuffer(buffer.data(), buffer.size()));
+    ASSERT_THAT(padded.get(), NotNull());
+    EXPECT_EQ(padded->nJmom, size);
+  }
+
   // Reject undersized buffers and accept older models with dense capacity.
   model->nJmom--;
   EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("nJmom"));
