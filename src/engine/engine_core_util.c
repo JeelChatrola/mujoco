@@ -392,26 +392,79 @@ void mj_jacSite(const mjModel* m, const mjData* d, mjtNum* jacp, mjtNum* jacr, i
 }
 
 
+// last dof affecting a site and, if requested, the site's offset from its tree COM
+static inline int siteJacStart(const mjModel* m, const mjData* d, int site, mjtNum offset[3]) {
+  if (site < 0) {
+    return -1;
+  }
+  int body = m->site_bodyid[site], weld = m->body_weldid[body];
+  if (!m->body_dofnum[weld]) {
+    return -1;
+  }
+  if (offset) {
+    mju_sub3(offset, d->site_xpos+3*site, d->subtree_com+3*m->body_rootid[body]);
+  }
+  return m->body_dofadr[weld] + m->body_dofnum[weld] - 1;
+}
+
+
+// reverse a moment row accumulated from leaves to root into increasing column order
+static inline void reverseMoment(mjtNum* moment, int* colind, int nnz) {
+  reverseInt(colind, nnz);
+  for (int i=0; i < nnz/2; i++) {
+    mjtNum tmp = moment[i];
+    moment[i] = moment[nnz-1-i];
+    moment[nnz-1-i] = tmp;
+  }
+}
+
+
+// project the derivatives of slider-crank length onto the union of the two site chains
+int mj_projectSliderCrank(const mjModel* m, const mjData* d, int crank, int slider,
+                          const mjtNum axis[3], const mjtNum dlda[3], const mjtNum dldv[3],
+                          mjtNum gear, mjtNum* moment, int* colind) {
+  mjtNum offsetC[3], offsetS[3];
+  int c = siteJacStart(m, d, crank, offsetC);
+  int s = siteJacStart(m, d, slider, offsetS);
+
+  // Keep shared dofs. Evaluate both point Jacobians and the slider axis in the
+  // same order as the dense chain rule, including for an out-of-reach crank.
+  int nnz = 0;
+  while (c >= 0 || s >= 0) {
+    int j = mjMAX(c, s);
+    const mjtNum* cdof = d->cdof + 6*j;
+    mjtNum jacC[3] = {0}, jacS[3] = {0}, jacA[3] = {0};
+    if (j == c) {
+      writeJacCol(jacC, NULL, cdof, offsetC, 0, 1);
+      c = m->dof_parentid[j];
+    }
+    if (j == s) {
+      writeJacCol(jacS, NULL, cdof, offsetS, 0, 1);
+      mji_cross(jacA, cdof, axis);
+      s = m->dof_parentid[j];
+    }
+    mjtNum value = 0;
+    for (int k=0; k < 3; k++) {
+      value += dlda[k]*jacA[k] + dldv[k]*(jacC[k] - jacS[k]);
+    }
+    if (value) {
+      moment[nnz] = value * gear;
+      colind[nnz++] = j;
+    }
+  }
+  reverseMoment(moment, colind, nnz);
+  return nnz;
+}
+
+
 // project a global wrench onto the relative site Jacobian, returning the nonzero moment count
 int mj_projectSiteWrench(const mjModel* m, const mjData* d, int site, int refsite,
                          const mjtNum wrench[6], mjtNum* moment, int* colind) {
   int force = !mju_isZero(wrench, 3);
   int torque = !mju_isZero(wrench+3, 3);
-  int dof[2] = {-1, -1};
   mjtNum offset[2][3];
-  for (int side=0; side < 2; side++) {
-    int id = side ? refsite : site;
-    if (id < 0) {
-      continue;
-    }
-    int body = m->site_bodyid[id], weld = m->body_weldid[body];
-    if (m->body_dofnum[weld]) {
-      dof[side] = m->body_dofadr[weld] + m->body_dofnum[weld] - 1;
-      if (force) {
-        mju_sub3(offset[side], d->site_xpos+3*id, d->subtree_com+3*m->body_rootid[body]);
-      }
-    }
-  }
+  int dof[2] = {siteJacStart(m, d, site, force ? offset[0] : NULL),
+                siteJacStart(m, d, refsite, force ? offset[1] : NULL)};
 
   // Merge the two chains up to their first shared dof, as in mj_mergeChain with
   // skipcommon. Each remaining column belongs to exactly one of the sites.
@@ -436,13 +489,7 @@ int mj_projectSiteWrench(const mjModel* m, const mjData* d, int site, int refsit
     dof[side] = m->dof_parentid[j];
   }
 
-  // sparse columns must be in increasing order
-  reverseInt(colind, nnz);
-  for (int i=0; i < nnz/2; i++) {
-    mjtNum tmp = moment[i];
-    moment[i] = moment[nnz-1-i];
-    moment[nnz-1-i] = tmp;
-  }
+  reverseMoment(moment, colind, nnz);
   return nnz;
 }
 

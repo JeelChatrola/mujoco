@@ -4024,6 +4024,52 @@ TEST_F(CoreSmoothTest, RnePostConstraintFlexstrainRowAdvance) {
 
 // --------------------------- site actuators ----------------------------------
 
+TEST_F(CoreSmoothTest, SliderCrankMomentsFollowBothSiteChains) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <default><geom size=".1" contype="0" conaffinity="0"/></default>
+    <worldbody>
+      <site name="fixed"/>
+      <body>
+        <joint type="slide" axis="0 1 0"/>
+        <geom/>
+        <body>
+          <joint type="slide" axis="1 0 0"/>
+          <geom/>
+          <body><site name="crank" pos="3 0 0"/></body>
+        </body>
+        <body>
+          <joint axis="0 1 0"/>
+          <geom/>
+          <site name="slider"/>
+        </body>
+      </body>
+      <body><joint/><geom/></body>
+    </worldbody>
+    <actuator>
+      <motor cranksite="crank" slidersite="slider" cranklength="5" gear="-2"/>
+      <motor cranksite="crank" slidersite="slider" cranklength="2" gear="2"/>
+      <motor cranksite="crank" slidersite="fixed" cranklength="5"/>
+      <motor cranksite="crank" slidersite="fixed" cranklength="5" gear="0"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // At x=3, the reachable rod has a 3/4 slide moment; tilting the axis adds
+  // a moment of 3. Only the tilt survives for the short rod. Compression
+  // checks for zero before multiplying by gear, including zero gear.
+  EXPECT_THAT(absl::Span<const mjtNum>(d->actuator_length, 4), ElementsAre(8, 0, -4, 0));
+  EXPECT_THAT(absl::Span<const int>(d->moment_rowadr, 4), ElementsAre(0, 2, 3, 4));
+  ASSERT_THAT(absl::Span<const int>(d->moment_rownnz, 4), ElementsAre(2, 1, 1, 1));
+  EXPECT_THAT(absl::Span<const int>(d->moment_colind, 5), ElementsAre(1, 2, 2, 1, 1));
+  EXPECT_THAT(absl::Span<const mjtNum>(d->actuator_moment, 5),
+              ElementsAre(-1.5, -6, 6, .75, 0));
+}
+
 TEST_F(CoreSmoothTest, SiteMomentsFollowOnlyUnsharedDofs) {
   constexpr char xml[] = R"(
   <mujoco>
