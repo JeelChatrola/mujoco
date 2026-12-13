@@ -2048,15 +2048,17 @@ static mjtSize momentSize(const mjModel* m) {
       break;
 
     case mjTRN_SO3:
-      // ball joint: 3 identity rows; site and refsite: 3 dense rows
-      count += (refid == -1) ? 3 : 3*(mjtSize)nv;
-      break;
-
     case mjTRN_SITE:
+      if (trntype == mjTRN_SO3 && refid == -1) {
+        count += 3;  // ball joint: one identity entry per row
+        break;
+      }
       b1 = m->site_bodyid[id];
       b2 = (refid >= 0) ? m->site_bodyid[refid] : 0;
       valid = (b1 >= 0 && b2 >= 0);
-      count += valid ? mj_mergeChain(m, NULL, b1, b2, /*flg_skipcommon=*/1) : 0;
+      if (valid) {
+        count += (mjtSize)nrow * mj_mergeChain(m, NULL, b1, b2, /*flg_skipcommon=*/1);
+      }
       break;
 
     case mjTRN_BODY:

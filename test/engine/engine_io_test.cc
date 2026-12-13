@@ -2351,6 +2351,56 @@ TEST_F(ValidateReferencesTest, TendonsAndActuators) {
   EXPECT_INVALID(site_type[0], mjNGEOMTYPES, "site_type");
 }
 
+TEST_F(ValidateReferencesTest, SO3SiteMomentSize) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <default><geom size=".1" contype="0" conaffinity="0"/></default>
+    <worldbody>
+      <body>
+        <freejoint/>
+        <geom/>
+        <body>
+          <joint name="ball" type="ball"/>
+          <geom/>
+          <body>
+            <site name="a" quat="1 2 3 4"/>
+            <site name="fixed"/>
+          </body>
+        </body>
+        <body>
+          <joint axis="1 2 3"/>
+          <geom/>
+          <site name="b"/>
+        </body>
+      </body>
+      <body><freejoint/><geom/></body>
+    </worldbody>
+    <actuator>
+      <orientation site="a" refsite="b" kp="1"/>
+      <orientation site="fixed" refsite="a" kp="1"/>
+      <orientation joint="ball" kp="1"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+
+  // Three rows over the ball and hinge, three empty rows, then a 3x3 identity.
+  // Neither the shared free joint nor the unrelated tree needs storage.
+  ASSERT_EQ(model->nJmom, 3 * (3 + 1) + 3);
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  EXPECT_EQ(data->moment_rowadr[3], 12);
+  EXPECT_EQ(data->moment_rowadr[6], 12);
+  EXPECT_EQ(data->moment_rowadr[8] + data->moment_rownnz[8], model->nJmom);
+
+  // Reject undersized buffers and accept older models with dense capacity.
+  model->nJmom--;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("nJmom"));
+  model->nJmom = 6 * model->nv + 3;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
 // An SO3 servo reads 3 or 4 controls, or 3 activations if it has dynamics.
 TEST_F(ValidateReferencesTest, SO3Actuator) {
   constexpr char xml[] = R"(
