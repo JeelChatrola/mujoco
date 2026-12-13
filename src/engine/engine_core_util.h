@@ -102,6 +102,11 @@ MJAPI void mj_jacGeom(const mjModel* m, const mjData* d,
 MJAPI void mj_jacSite(const mjModel* m, const mjData* d,
                       mjtNum* jacp, mjtNum* jacr, int site);
 
+// project the derivatives of slider-crank length onto the union of the two site chains
+int mj_projectSliderCrank(const mjModel* m, const mjData* d, int crank, int slider,
+                          const mjtNum axis[3], const mjtNum dlda[3], const mjtNum dldv[3],
+                          mjtNum gear, mjtNum* moment, int* colind);
+
 // project a global wrench onto the relative site Jacobian, returning the nonzero moment count
 int mj_projectSiteWrench(const mjModel* m, const mjData* d, int site, int refsite,
                          const mjtNum wrench[6], mjtNum* moment, int* colind);

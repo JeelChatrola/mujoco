@@ -1729,9 +1729,8 @@ void mj_transmission(const mjModel* m, mjData* d) {
   int* rowadr = d->moment_rowadr;
   int* colind = d->moment_colind;
 
-  // only slider-crank and body transmissions need dense scratch space
+  // body transmissions may need dense scratch space
   mj_markStack(d);
-  mjtNum *jac = NULL, *jacA = NULL, *jacS = NULL, *moment_row = NULL;
 
   mjAdhesionScratch adhesion;
   adhesion.moment = NULL;
@@ -1876,36 +1875,9 @@ void mj_transmission(const mjModel* m, mjData* d) {
           mju_copy3(dldv, axis);
         }
 
-        // get Jacobians of axis(jacA) and vec(jac)
-        if (!jac) {
-          jac = mjSTACKALLOC(d, 3*nv, mjtNum);
-          jacA = mjSTACKALLOC(d, 3*nv, mjtNum);
-          jacS = mjSTACKALLOC(d, 3*nv, mjtNum);
-        }
-        mj_jacPointAxis(m, d, jacS, jacA, d->site_xpos+3*idslider,
-                        axis, m->site_bodyid[idslider]);
-        mj_jacSite(m, d, jac, 0, id);
-        mju_subFrom(jac, jacS, 3*nv);
-
-        if (!moment_row) {
-          moment_row = mjSTACKALLOC(d, nv, mjtNum);
-        }
-
-        // clear moment
-        mju_zero(moment_row, nv);
-
-        // apply chain rule
-        for (int j=0; j < nv; j++) {
-          for (int k=0; k < 3; k++) {
-            moment_row[j] += dlda[k]*jacA[k*nv+j] + dldv[k]*jac[k*nv+j];
-          }
-        }
-
-        // scale by gear ratio
         length[out] *= gear[0];
-
-        // sparsity (compress)
-        rownnz[out] = compressMomentRow(moment+adr, colind+adr, moment_row, nv, gear[0]);
+        rownnz[out] = mj_projectSliderCrank(m, d, id, idslider, axis, dlda, dldv, gear[0],
+                                            moment+adr, colind+adr);
       }
       break;
 
