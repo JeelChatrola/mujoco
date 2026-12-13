@@ -77,5 +77,19 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_solve_CSR(benchmark::State& state) {
 }
 BENCHMARK(BM_solve_CSR);
 
+// Recompute all model constants after compilation, including inverse weights.
+void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_SetConst(benchmark::State& state, const char* path) {
+  MujocoErrorTestGuard guard;
+  MjModelPtr model(LoadModelFromPath(path));
+  MjDataPtr data = MakeData(model);
+  for (auto s : state) {
+    mj_setConst(model.get(), data.get());
+  }
+}
+BENCHMARK_CAPTURE(BM_SetConst, Humanoid, "humanoid/humanoid.xml");
+BENCHMARK_CAPTURE(BM_SetConst, Humanoid100, "humanoid/humanoid100.xml");
+BENCHMARK_CAPTURE(BM_SetConst, Leaves, "replicate/leaves.xml");
+BENCHMARK_CAPTURE(BM_SetConst, HundredHumanoids, "humanoid/100_humanoids.xml");
+
 }  // namespace
 }  // namespace mujoco
