@@ -3159,12 +3159,15 @@ TEST_F(SensorTest, BodyDistanceMatchesAllPairs) {
       <body name="a">
         <geom pos="0 -1 0"/>
         <geom pos="0 1 0"/>
+        <geom pos="0 10 0"/>
+        <geom pos="0 -10 0"/>
       </body>
       <body name="b">
         <freejoint/>
         <geom pos="0 -1 0"/>
         <geom pos="0 1 0"/>
         <geom pos="-.25 3 0"/>
+        <geom pos="1 0 0" size=".5"/>
       </body>
     </worldbody>
     <sensor>
@@ -3186,8 +3189,8 @@ TEST_F(SensorTest, BodyDistanceMatchesAllPairs) {
       d->qpos[1] = y;
       mj_forward(m.get(), d.get());
       mjtNum best = 2, segment[6] = {};
-      for (int g1 = 0; g1 < 2; ++g1) {
-        for (int g2 = 2; g2 < 5; ++g2) {
+      for (int g1 = 0; g1 < 4; ++g1) {
+        for (int g2 = 4; g2 < 8; ++g2) {
           mjtNum points[6];
           mjtNum dist = mj_geomDistance(m.get(), d.get(), g1, g2, 2, points);
           if (dist < best) {
