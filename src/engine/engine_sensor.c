@@ -216,7 +216,9 @@ static int isBodyInSubtree(const mjModel* m, int body, int root) {
 
 // return index of first limit constraint matching type and objid, or -1 if absent
 static int findLimitConstraint(const mjData* d, mjtConstraint type, int objid) {
-  for (int j=d->ne+d->nf; j < d->nefc; j++) {
+  int start = d->ne + d->nf;
+  int end = start + d->nl;
+  for (int j=start; j < end; j++) {
     if (d->efc_type[j] == type && d->efc_id[j] == objid) {
       return j;
     }

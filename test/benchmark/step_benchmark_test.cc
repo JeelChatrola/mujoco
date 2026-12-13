@@ -14,6 +14,7 @@
 
 // A benchmark which steps various models without rendering, and measures speed.
 
+#include <string>
 #include <vector>
 
 #include <benchmark/benchmark.h>
@@ -106,6 +107,42 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepHumanoid100(benchmark::State& state) {
   run_step_benchmark(model, state);
 }
 BENCHMARK(BM_StepHumanoid100);
+
+// Each slider rests on four contacts with its joint limits inactive.
+void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepLimitSensors(benchmark::State& state) {
+  MujocoErrorTestGuard guard;
+  int n = state.range(0);
+  std::string xml = R"(<mujoco><worldbody><geom type="plane" size="0 0 .1"/>)";
+  std::string sensors;
+  for (int i = 0; i < n; ++i) {
+    std::string name = "slide" + std::to_string(i);
+    xml += "<body pos='" + std::to_string(.3 * (i % 64)) + " " +
+           std::to_string(.3 * (i / 64)) + " .0999'>"
+           "<joint name='" + name + "' type='slide' range='-.05 .05'/>"
+           "<geom type='box' size='.1 .1 .1' mass='1'/></body>";
+    sensors += "<jointlimitpos joint='" + name + "'/>"
+               "<jointlimitvel joint='" + name + "'/>"
+               "<jointlimitfrc joint='" + name + "'/>";
+  }
+  xml += "</worldbody><sensor>" + sensors + "</sensor></mujoco>";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml.c_str(), error, sizeof(error));
+  if (!model) {
+    state.SkipWithError(error);
+    return;
+  }
+  MjDataPtr data = MakeData(model);
+  mj_step(model.get(), data.get());
+  if (data->ncon != 4 * n || data->nl || model->nsensor != 3 * n) {
+    state.SkipWithError("Unexpected number of contacts, limits or sensors");
+    return;
+  }
+  for (auto s : state) {
+    mj_step(model.get(), data.get());
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+BENCHMARK(BM_StepLimitSensors)->Arg(16)->Arg(256)->Arg(2048);
 
 }  // namespace
 }  // namespace mujoco
