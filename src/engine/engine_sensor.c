@@ -14,6 +14,7 @@
 
 #include "engine/engine_sensor.h"
 
+#include <float.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -24,6 +25,7 @@
 #include <mujoco/mjtype.h>
 #include "engine/engine_callback.h"
 #include "engine/engine_collision_convex.h"
+#include "engine/engine_collision_driver.h"
 #include "engine/engine_collision_sdf.h"
 #include "engine/engine_core_constraint.h"
 #include "engine/engine_core_smooth.h"
@@ -236,6 +238,25 @@ static void resolveDistTarget(const mjModel* m, int type, int id,
     *start = id;
     *count = 1;
   }
+}
+
+
+// A disjoint pair of bounding spheres gives a lower bound on the distance.
+// Keep overlapping spheres even if we have already found a penetration.
+static inline int outsideDistance(const mjModel* m, const mjData* d, int g1, int g2,
+                                  mjtNum dist) {
+  if (!mju_isCompactConvexGeom(m->geom_type[g1]) ||
+      !mju_isCompactConvexGeom(m->geom_type[g2])) {
+    return 0;
+  }
+
+  const mjtNum* p1 = d->geom_xpos + 3*g1;
+  const mjtNum* p2 = d->geom_xpos + 3*g2;
+  mjtNum x = p2[0]-p1[0], y = p2[1]-p1[1], z = p2[2]-p1[2];
+  mjtNum bound = m->geom_rbound[g1] + m->geom_rbound[g2] + (dist > 0 ? dist : 0);
+
+  // Allow for roundoff, including single-precision mesh vertices.
+  return x*x + y*y + z*z > (1 + 8*FLT_EPSILON) * bound*bound;
 }
 
 
@@ -1020,9 +1041,15 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
       resolveDistTarget(m, objtype, objid, &t1, &id1, &n1);
       resolveDistTarget(m, reftype, refid, &t2, &id2, &n2);
 
-      // collide all pairs
+      // Skip geom pairs that cannot improve the closest distance. Keep the
+      // original cutoff for the narrow phase and the original order for ties.
+      int prune = (n1 > 1 || n2 > 1) && t1 == mjOBJ_GEOM && t2 == mjOBJ_GEOM &&
+                  !mjDISABLED(mjDSBL_NATIVECCD) && mjc_isDefaultCollisionFunc();
       for (int idx1=id1; idx1 < id1+n1; idx1++) {
         for (int idx2=id2; idx2 < id2+n2; idx2++) {
+          if (prune && outsideDistance(m, d, idx1, idx2, dist)) {
+            continue;
+          }
           mjtNum fromto_new[6] = {0};
           mjtNum dist_new = mj_objectDistance(m, d, t1, idx1, t2, idx2, cutoff, fromto_new);
           if (dist_new < dist) {
