@@ -2916,6 +2916,45 @@ TEST_F(MjCollisionTest, BroadphaseSparseStack) {
   EXPECT_LT(d->maxuse_stack, 512 * 511 / 2 * sizeof(uint32_t));
 }
 
+TEST_F(MjCollisionTest, BroadphaseSparseSources) {
+  // The two outer spheres touch each other and all 512 interior spheres.
+  // Interior pairs are excluded either by their masks or by having no moving
+  // DOFs.
+  for (bool fixed : {false, true}) {
+    std::string xml = R"(
+      <mujoco>
+        <size memory="16M"/>
+        <worldbody>
+          <body><freejoint/><geom size=".01" contype="3" conaffinity="1"/></body>
+          <replicate count="512" offset=".00002 0 0"><body>)";
+    xml +=
+        fixed ? R"(<geom size=".01"/>)"
+              : R"(<freejoint/><geom size=".01" contype="2" conaffinity="1"/>)";
+    xml += R"(
+          </body></replicate>
+          <body pos=".01 0 0"><freejoint/><geom size=".01" contype="3" conaffinity="1"/></body>
+        </worldbody>
+      </mujoco>)";
+    char error[1024];
+    MjModelPtr m = LoadModelFromString(xml.c_str(), error, sizeof(error));
+    ASSERT_THAT(m.get(), NotNull()) << error;
+    MjDataPtr d = MakeData(m);
+    mj_fwdKinematics(m.get(), d.get());
+    d->maxuse_stack = 0;
+    mj_collision(m.get(), d.get());
+    ASSERT_EQ(d->ncon, 1025);
+    for (int i = 0; i < 513; ++i) {
+      EXPECT_EQ(d->contact[i].geom[0], 0);
+      EXPECT_EQ(d->contact[i].geom[1], i + 1);
+    }
+    for (int i = 0; i < 512; ++i) {
+      EXPECT_EQ(d->contact[i + 513].geom[0], i + 1);
+      EXPECT_EQ(d->contact[i + 513].geom[1], 513);
+    }
+    EXPECT_LT(d->maxuse_stack, 512 * 511 / 2 * sizeof(uint32_t));
+  }
+}
+
 TEST_F(MjCollisionTest, BroadphaseDenseResize) {
   // Both the plane pairs and the SAP overlaps must survive a retry in signature order.
   constexpr char xml[] = R"(

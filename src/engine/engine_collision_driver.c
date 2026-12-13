@@ -3054,6 +3054,85 @@ static inline int alwaysColliding(const mjModel* m, int b) {
 }
 
 
+// When a few objects can collide with a large non-interacting population, scan
+// only those objects against the rest. Return -1 to use the normal sweep.
+static int scanSparsePairs(const mjModel* m, const int* bfid, const mjtByte* active, int n,
+                   int nactive, const mjtNum* aamm, int axis, mjPacked32* pair, int maxpair) {
+  enum { maxsource = 8 };
+  int source[maxsource], count = 0;
+
+  // Pairs of passive objects are excluded by the sweep itself.
+  if (nactive <= maxsource) {
+    for (int i=0; i < n; i++) {
+      if (active[i]) {
+        source[count++] = i;
+      }
+    }
+  } else {
+    // Find a candidate majority type among the first 2*maxsource+1 entries.
+    // A type shared by all but maxsource objects must win this vote.
+    int mask = 0, votes = 0;
+    for (int i=0; i < 2*maxsource+1; i++) {
+      int b = bfid[i];
+      int type = b < m->nbody ? m->body_contype[b] : m->flex_contype[b-m->nbody];
+      if (!votes) {
+        mask = type;
+      }
+      votes += type == mask ? 1 : -1;
+    }
+
+    // Objects whose type is contained in mask and whose affinity avoids mask
+    // cannot collide with one another. Verify this for every non-source object.
+    for (int i=0; i < n; i++) {
+      int b = bfid[i];
+      int type = b < m->nbody ? m->body_contype[b] : m->flex_contype[b-m->nbody];
+      int affinity = b < m->nbody ? m->body_conaffinity[b] : m->flex_conaffinity[b-m->nbody];
+      if ((type & ~mask) || (affinity & mask)) {
+        if (count == maxsource) {
+          return -1;
+        }
+        source[count++] = i;
+      }
+    }
+  }
+
+  // Match the sweep's float endpoints on the primary axis and mjtNum on the rest.
+  int y = (axis+1)%3, z = (axis+2)%3;
+  const mjtNum* xmin = aamm + axis*n;
+  const mjtNum* xmax = xmin + 3*n;
+  const mjtNum* ymin = aamm + y*n;
+  const mjtNum* ymax = ymin + 3*n;
+  const mjtNum* zmin = aamm + z*n;
+  const mjtNum* zmax = zmin + 3*n;
+  int npair = 0;
+  for (int k=0; k < count; k++) {
+    int i = source[k];
+    if ((float)xmax[i] < (float)xmin[i]) {
+      continue;
+    }
+    for (int j=0, skip=0; j < n; j++) {
+      // Skip this source and previously visited sources, which are in index order.
+      if (skip <= k && j == source[skip]) {
+        skip++;
+        continue;
+      }
+      if ((!active[i] && !active[j]) || (float)xmax[j] < (float)xmin[j] ||
+          (float)xmin[i] > (float)xmax[j] || (float)xmin[j] > (float)xmax[i] ||
+          ymin[i] > ymax[j] || ymin[j] > ymax[i] ||
+          zmin[i] > zmax[j] || zmin[j] > zmax[i]) {
+        continue;
+      }
+      if (npair < maxpair) {
+        pair[npair].hi = i;
+        pair[npair].lo = j;
+      }
+      npair++;
+    }
+  }
+  return npair;
+}
+
+
 // broadphase collision detector
 static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int maxpair) {
   int npair = 0, nbody = m->nbody, nflex = m->nflex;
@@ -3153,7 +3232,14 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
       int offset = mjMIN(npair, maxpair);
       mjPacked32* sappair = bfpair + offset;
       const mjtByte* sap_active = (nactive < ncollide) ? active : NULL;
-      int nsappair = runSAP(d, aamm, sap_active, ncollide, sap_axis, 0, sappair, maxpair-offset);
+      int nsappair = -1;
+      if (ncollide >= 128 && ncollide < 0x10000) {
+        nsappair = scanSparsePairs(m, bfid, active, ncollide, nactive, aamm, sap_axis,
+                                   sappair, maxpair-offset);
+      }
+      if (nsappair < 0) {
+        nsappair = runSAP(d, aamm, sap_active, ncollide, sap_axis, 0, sappair, maxpair-offset);
+      }
       if (npair + nsappair > maxpair) {
         mj_freeStack(d);
         return npair + nsappair;
