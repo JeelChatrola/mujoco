@@ -1358,6 +1358,44 @@ TEST_F(DerivativeTest, FiniteDifferenceRejectsSleep) {
             "");
 }
 
+TEST_F(DerivativeTest, BranchedSparseRne) {
+  // Siblings have a shared ancestor prefix, then disjoint subtrees. Include a
+  // fixed body, a multi-dof joint and a second tree outside the parent row.
+  MjModelPtr model = LoadModelFromString(R"(
+  <mujoco>
+    <option jacobian="sparse" integrator="implicit"/>
+    <size memory="8M"/>
+    <default><geom size=".03" mass=".2" pos=".04 .02 .01" contype="0"/></default>
+    <worldbody>
+      <body><freejoint/><geom/>
+        <replicate count="12" offset=".1 0 0">
+          <body><joint axis="0 1 0"/><geom/>
+            <body pos="0 .1 0"><geom/>
+              <body pos="0 0 .1"><joint type="ball"/><geom/></body>
+            </body>
+          </body>
+        </replicate>
+      </body>
+      <body><joint/><geom/></body>
+    </worldbody>
+  </mujoco>)");
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  for (int i = 0; i < m->nv; ++i) {
+    d->qvel[i] = 0.02 * (i % 19 - 9);
+  }
+  mj_forward(m, d);
+  mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  vector<mjtNum> sparse = AsVector(d->qDeriv, m->nD);
+  EXPECT_GT(mju_norm(sparse.data(), m->nD), 0);
+  mju_zero(d->qDeriv, m->nD);
+  mjd_rne_vel_dense(m, d);
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-12, 5e-5), sparse));
+}
+
 // compare dense and sparse derivatives of qfrc_bias (RNE)
 TEST_F(DerivativeTest, DenseSparseRneEquivalent) {
   // run test on all models
