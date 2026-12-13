@@ -3280,7 +3280,7 @@ int mjCModel::CountTendonDofs(const mjModel* m, int id) {
 
 mjtSize mjCModel::CountNJmom(const mjModel* m) {
   int nactuator = m->nactuator;
-  int nv        = m->nv;
+  int nadhesion = 0;
 
   mjtSize count = 0;
   for (int i = 0; i < nactuator; i++) {
@@ -3331,7 +3331,7 @@ mjtSize mjCModel::CountNJmom(const mjModel* m) {
       } break;
 
       case mjTRN_BODY:
-        count += nv;
+        nadhesion++;
         break;
 
       default:
@@ -3339,7 +3339,7 @@ mjtSize mjCModel::CountNJmom(const mjModel* m) {
         throw mjCError(0, "unknown transmission type");
     }
   }
-  return count;
+  return count + mji_adhesionSize(m, nadhesion);
 }
 
 // copy objects outside kinematic tree
@@ -6924,9 +6924,6 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   // finalize simple bodies/dofs including tendon information
   FinalizeSimple(m);
 
-  // compute non-zeros in actuator_moment
-  m->nJmom = nJmom = CountNJmom(m);
-
   // mean inertia (deprecated)
   if (mjuu_defined(stat.meaninertia)) {
     AddWarning(
@@ -7042,6 +7039,9 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
     std::size_t           residual_mb = m->narena % kMegabyte ? 1 : 0;
     m->narena                         = kMegabyte * (nstack_mb + residual_mb);
   }
+
+  // Adhesion moment capacity depends on the maximum contact storage in the arena.
+  m->nJmom = nJmom = CountNJmom(m);
 
   // sparsity structures
   {

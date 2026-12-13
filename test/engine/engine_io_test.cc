@@ -2351,6 +2351,66 @@ TEST_F(ValidateReferencesTest, TendonsAndActuators) {
   EXPECT_INVALID(site_type[0], mjNGEOMTYPES, "site_type");
 }
 
+TEST_F(ValidateReferencesTest, AdhesionMomentSize) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <size memory="2M"/>
+    <option solver="CG" jacobian="sparse" cone="elliptic"/>
+    <worldbody>
+      <geom type="plane" size="1 1 .01" contype="2" conaffinity="1"/>
+      <replicate count="256" offset=".03 0 0">
+        <body name="pad" pos="0 0 .0095">
+          <freejoint/>
+          <geom size=".01" mass=".02" contype="1" conaffinity="2" gap=".002"/>
+        </body>
+      </replicate>
+    </worldbody>
+    <actuator>
+      <adhesion body="pad" gain="1" ctrlrange="0 1"/>
+      <adhesion body="pad" gain="2" ctrlrange="0 1"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  ASSERT_EQ(model->nactuator, 512);
+  mjtSize dense = model->nactuator * model->nv;
+  mjtSize contacts = model->narena / sizeof(mjContact);
+  // One six-DOF chain per actuator, plus up to two actuators on each side.
+  mjtSize capacity = 6 * (model->nactuator + 4 * contacts);
+  ASSERT_EQ(model->nJmom, capacity);
+  EXPECT_LT(capacity, dense);
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+
+  MjDataPtr data = MakeData(model);
+  // Alternate between active and gap contacts.
+  for (int i = 1; i < 256; i += 2) {
+    data->qpos[7*i + 2] = .011;
+  }
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->ncon, 256);
+  ASSERT_EQ(data->nefc, 128 * 3);
+  for (int i = 0; i < model->nout; i++) {
+    EXPECT_EQ(data->moment_rownnz[i], 1);
+    int adr = data->moment_rowadr[i];
+    ASSERT_LT(adr, capacity);
+    EXPECT_EQ(data->moment_colind[adr], 6 * (model->actuator_trnid[2*i] - 1) + 2);
+    EXPECT_EQ(data->actuator_moment[adr], -1);
+  }
+
+  // Existing readers require the old capacity. Restore the compact size on load.
+  std::vector<char> buffer(mj_sizeModel(model.get()));
+  mj_saveModel(model.get(), nullptr, buffer.data(), buffer.size());
+  EXPECT_EQ(buffer, SaveModelWithSize(model.get(), "nJmom", dense));
+  MjModelPtr loaded(mj_loadModelBuffer(buffer.data(), buffer.size()));
+  ASSERT_THAT(loaded.get(), NotNull());
+  EXPECT_EQ(loaded->nJmom, capacity);
+  model->nJmom--;
+  EXPECT_THAT(mj_validateReferences(model.get()), HasSubstr("nJmom"));
+  model->nJmom = dense;
+  EXPECT_THAT(mj_validateReferences(model.get()), IsNull());
+}
+
 TEST_F(ValidateReferencesTest, SO3SiteMomentSize) {
   constexpr char xml[] = R"(
   <mujoco>
