@@ -27,7 +27,14 @@ static void Write(const T* ptr, size_t n) {
   if (n && std::fwrite(ptr, sizeof(T), n, stdout) != n) std::exit(4);
 }
 
-static void Trace(const mjModel* m, mjData* d, std::vector<mjtNum>& state) {
+static void WriteFinite(const mjtNum* ptr, mjtSize n) {
+  for (mjtSize i = 0; i < n; ++i) {
+    if (!std::isfinite(ptr[i])) std::exit(3);
+  }
+  Write(ptr, n);
+}
+
+static void Trace(const mjModel* m, mjData* d, std::vector<mjtNum>& state, bool tendons) {
   mj_getState(m, d, state.data(), mjSTATE_INTEGRATION);
   Write(state.data(), state.size());
   for (int i = 0; i < m->nsensordata; ++i) {
@@ -51,6 +58,16 @@ static void Trace(const mjModel* m, mjData* d, std::vector<mjtNum>& state) {
   int nnz = m->nout ? d->moment_rowadr[m->nout - 1] + d->moment_rownnz[m->nout - 1] : 0;
   Write(d->moment_colind, nnz);
   Write(d->actuator_moment, nnz);
+  if (tendons) {
+    WriteFinite(d->ten_length, m->ntendon);
+    WriteFinite(d->ten_velocity, m->ntendon);
+    WriteFinite(d->ten_J, m->nJten);
+    WriteFinite(d->M, m->nC);
+    WriteFinite(d->qLD, m->nC);
+    WriteFinite(d->qacc, m->nv);
+    WriteFinite(d->qfrc_damper, m->nv);
+    WriteFinite(d->qfrc_passive, m->nv);
+  }
   Write(&d->nefc, 1);
   Write(d->efc_force, d->nefc);
   if (m->opt.integrator == mjINT_IMPLICIT) {
@@ -62,17 +79,19 @@ static void Trace(const mjModel* m, mjData* d, std::vector<mjtNum>& state) {
 int main(int argc, char** argv) {
   bool keyframe = argc == 5 && !std::strcmp(argv[4], "key0");
   bool controls = argc == 5 && !std::strcmp(argv[4], "ctrl0");
-  if (argc != 4 && !keyframe && !controls) {
-    std::fprintf(stderr, "Usage: rollout MODEL.xml STEPS time|trace [key0|ctrl0]\n");
+  bool tendons = argc == 5 && !std::strcmp(argv[4], "tendons");
+  if (argc != 4 && !keyframe && !controls && !tendons) {
+    std::fprintf(stderr, "Usage: rollout MODEL STEPS time|trace [key0|ctrl0|tendons]\n");
     return 1;
   }
   const int steps = std::atoi(argv[2]);
   const bool trace = std::strcmp(argv[3], "trace") == 0;
   if (steps < 1 || (!trace && std::strcmp(argv[3], "time"))) return 1;
   char error[2048] = {};
-  mjModel* m = mj_loadXML(argv[1], nullptr, error, sizeof(error));
+  mjModel* m = tendons ? mj_loadModel(argv[1], nullptr)
+                       : mj_loadXML(argv[1], nullptr, error, sizeof(error));
   if (!m) {
-    std::fprintf(stderr, "%s\n", error);
+    std::fprintf(stderr, "Cannot load %s. %s\n", argv[1], error);
     return 1;
   }
   mjData* d = mj_makeData(m);
@@ -95,14 +114,14 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 4; ++i) {
     mj_step(m, d);
     Check(m, d);
-    if (trace) Trace(m, d, state);
+    if (trace) Trace(m, d, state, tendons);
   }
 
   if (trace) {
     for (int i = 0; i < steps; ++i) {
       mj_step(m, d);
       Check(m, d);
-      Trace(m, d, state);
+      Trace(m, d, state, tendons);
     }
   } else {
     mj_getState(m, d, state.data(), mjSTATE_INTEGRATION);

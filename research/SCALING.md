@@ -8,6 +8,8 @@ slowest timed step batches, sizes in bytes, peak RSS in KiB and SHA-256
 digests of the compared outputs. The [first experiment](README.md) used an
 earlier base revision and eight of the changes.
 
+For the next set of 51 models, see [tendon and actuator scaling](TENDONS.md).
+
 ## Complete steps
 
 In each row, one `mj_step` advances the whole scene. The replicas share one
