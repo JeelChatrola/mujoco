@@ -4024,6 +4024,64 @@ TEST_F(CoreSmoothTest, RnePostConstraintFlexstrainRowAdvance) {
 
 // --------------------------- site actuators ----------------------------------
 
+TEST_F(CoreSmoothTest, SiteMomentsFollowOnlyUnsharedDofs) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <geom size=".1" contype="0" conaffinity="0"/>
+      <motor gear="2 3 5 0 0 7"/>
+    </default>
+    <worldbody>
+      <body>
+        <joint type="slide" axis="1 0 0"/>
+        <geom/>
+        <body>
+          <joint axis="0 0 1"/>
+          <geom/>
+          <body>
+            <site name="a" pos="1 0 0"/>
+            <site name="welded" pos="2 0 0"/>
+          </body>
+        </body>
+        <body>
+          <joint type="slide" axis="0 1 0"/>
+          <geom/>
+          <site name="b" pos="0 1 0"/>
+        </body>
+      </body>
+      <body>
+        <joint type="slide" axis="0 0 1"/>
+        <geom/>
+        <site name="c"/>
+      </body>
+    </worldbody>
+    <actuator>
+      <motor site="a"/>
+      <motor site="a" refsite="b"/>
+      <motor site="b" refsite="a"/>
+      <motor site="a" refsite="welded"/>
+      <motor site="a" refsite="c"/>
+      <motor site="a" gear="0 0 0 0 0 1"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // The hinge moment is 3 from the offset force plus 7 from the torque.
+  // Relative rows omit the shared slide. Swapping the sites reverses the sign.
+  EXPECT_THAT(absl::Span<const mjtNum>(d->actuator_length, 6),
+              ElementsAre(0, -1, 1, -2, 2, 0));
+  EXPECT_THAT(absl::Span<const int>(d->moment_rowadr, 6), ElementsAre(0, 2, 4, 6, 6, 9));
+  ASSERT_THAT(absl::Span<const int>(d->moment_rownnz, 6), ElementsAre(2, 2, 2, 0, 3, 1));
+  EXPECT_THAT(absl::Span<const int>(d->moment_colind, 10),
+              ElementsAre(0, 1, 1, 2, 1, 2, 0, 1, 3, 1));
+  EXPECT_THAT(absl::Span<const mjtNum>(d->actuator_moment, 10),
+              ElementsAre(2, 10, 10, -3, -10, 3, 2, 10, -5, 1));
+}
+
 // Test Cartesian position control using site transmission with refsite
 TEST_F(CoreSmoothTest, RefsiteBringsToPose) {
   constexpr char kRefsitePath[] = "engine/testdata/actuation/refsite.xml";

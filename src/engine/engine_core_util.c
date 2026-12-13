@@ -392,6 +392,61 @@ void mj_jacSite(const mjModel* m, const mjData* d, mjtNum* jacp, mjtNum* jacr, i
 }
 
 
+// project a global wrench onto the relative site Jacobian, returning the nonzero moment count
+int mj_projectSiteWrench(const mjModel* m, const mjData* d, int site, int refsite,
+                         const mjtNum wrench[6], mjtNum* moment, int* colind) {
+  int force = !mju_isZero(wrench, 3);
+  int torque = !mju_isZero(wrench+3, 3);
+  int dof[2] = {-1, -1};
+  mjtNum offset[2][3];
+  for (int side=0; side < 2; side++) {
+    int id = side ? refsite : site;
+    if (id < 0) {
+      continue;
+    }
+    int body = m->site_bodyid[id], weld = m->body_weldid[body];
+    if (m->body_dofnum[weld]) {
+      dof[side] = m->body_dofadr[weld] + m->body_dofnum[weld] - 1;
+      if (force) {
+        mju_sub3(offset[side], d->site_xpos+3*id, d->subtree_com+3*m->body_rootid[body]);
+      }
+    }
+  }
+
+  // Merge the two chains up to their first shared dof, as in mj_mergeChain with
+  // skipcommon. Each remaining column belongs to exactly one of the sites.
+  int nnz = 0;
+  while (dof[0] != dof[1]) {
+    int side = dof[1] > dof[0];
+    int j = dof[side];
+    const mjtNum* cdof = d->cdof + 6*j;
+    mjtNum value = 0;
+    if (force) {
+      mjtNum jacp[3];
+      writeJacCol(jacp, NULL, cdof, offset[side], 0, 1);
+      value = mju_dot3(jacp, wrench);
+    }
+    if (torque) {
+      value += mju_dot3(cdof, wrench+3);
+    }
+    if (value) {
+      moment[nnz] = side ? -value : value;
+      colind[nnz++] = j;
+    }
+    dof[side] = m->dof_parentid[j];
+  }
+
+  // sparse columns must be in increasing order
+  reverseInt(colind, nnz);
+  for (int i=0; i < nnz/2; i++) {
+    mjtNum tmp = moment[i];
+    moment[i] = moment[nnz-1-i];
+    moment[nnz-1-i] = tmp;
+  }
+  return nnz;
+}
+
+
 // compute translation Jacobian of point, and rotation Jacobian of axis
 void mj_jacPointAxis(const mjModel* m, mjData* d, mjtNum* jacPoint, mjtNum* jacAxis,
                      const mjtNum point[3], const mjtNum axis[3], int body) {

@@ -14,6 +14,7 @@
 
 // A benchmark which steps various models without rendering, and measures speed.
 
+#include <string>
 #include <vector>
 
 #include <benchmark/benchmark.h>
@@ -106,6 +107,45 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepHumanoid100(benchmark::State& state) {
   run_step_benchmark(model, state);
 }
 BENCHMARK(BM_StepHumanoid100);
+
+// Four actuators apply thrust and torque at a site on each free body.
+void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepSiteActuators(benchmark::State& state) {
+  MujocoErrorTestGuard guard;
+  std::string xml = R"(
+  <mujoco>
+    <worldbody>
+      <replicate count=")" + std::to_string(state.range(0)) + R"(" offset=".3 0 0">
+        <body>
+          <freejoint/>
+          <geom type="box" size=".05 .05 .02" mass="1"/>
+          <site name="center"/>
+        </body>
+      </replicate>
+    </worldbody>
+    <actuator>
+      <motor site="center" gear="0 0 1 0 0 0"/>
+      <motor site="center" gear="0 0 0 1 0 0"/>
+      <motor site="center" gear="0 0 0 0 1 0"/>
+      <motor site="center" gear="0 0 0 0 0 1"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  if (!model) {
+    state.SkipWithError(error);
+    return;
+  }
+  MjDataPtr data = MakeData(model);
+  for (int i = 0; i < model->nu; ++i) {
+    data->ctrl[i] = model->actuator_gear[6*i + 2] ? 9.81 : 0;
+  }
+  mj_step(model.get(), data.get());
+  for (auto s : state) {
+    mj_step(model.get(), data.get());
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+BENCHMARK(BM_StepSiteActuators)->Arg(1)->Arg(128)->Arg(512)->Arg(1024);
 
 }  // namespace
 }  // namespace mujoco
