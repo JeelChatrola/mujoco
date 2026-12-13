@@ -51,6 +51,36 @@ using ::testing::NotNull;
 
 using EngineIoTest = MujocoTest;
 
+TEST_F(EngineIoTest, BodyDofRowsInTreeOrder) {
+  // A fixed body, a multi-dof joint, sibling subtrees and a separate tree.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint/><geom size=".1"/>
+        <body>
+          <body><joint type="ball"/><geom size=".1"/></body>
+          <body><joint/><geom size=".1"/></body>
+        </body>
+        <body><joint/><geom size=".1"/></body>
+      </body>
+      <body><freejoint/><geom size=".1"/></body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  ASSERT_EQ(m->nbody, 7);
+  const std::vector<std::vector<int>> expected = {
+      {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}, {0, 1, 2, 3, 4, 5},
+      {0, 1, 2, 3, 4}, {0, 1, 2, 3}, {0, 4}, {0, 5}, {6, 7, 8, 9, 10, 11}};
+  for (int b = 0; b < m->nbody; ++b) {
+    const int* cols = m->B_colind + m->B_rowadr[b];
+    EXPECT_EQ(std::vector<int>(cols, cols + m->B_rownnz[b]), expected[b]) << b;
+  }
+}
+
 TEST_F(EngineIoTest, VerifySizeModel) {
   constexpr char xml[] = R"(
   <mujoco>
