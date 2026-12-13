@@ -501,28 +501,26 @@ static void addToParent(const mjModel* m, mjtNum* mat, int n) {
     return;
   }
 
-  // find matching nonzeros
+  // Each row is a subset of its parent. Usually there are just two
+  // matching runs: a common ancestor prefix and the child's subtree.
   int np = m->body_parentid[n];
-  int i = 0, ip = 0;
-  while (i < m->B_rownnz[n] && ip < m->B_rownnz[np]) {
-    // columns match
-    if (m->B_colind[m->B_rowadr[n] + i] == m->B_colind[m->B_rowadr[np] + ip]) {
-      mju_addTo(mat + 6*(m->B_rowadr[np] + ip), mat + 6*(m->B_rowadr[n] + i), 6);
-
-      // advance both
-      i++;
-      ip++;
-    }
-
-    // mismatch columns: advance parent
-    else if (m->B_colind[m->B_rowadr[n] + i] > m->B_colind[m->B_rowadr[np] + ip]) {
-      ip++;
-    }
-
-    // child nonzeros must be subset of parent; SHOULD NOT OCCUR
-    else {
+  int adr = m->B_rowadr[n], padr = m->B_rowadr[np];
+  int nnz = m->B_rownnz[n], pnnz = m->B_rownnz[np];
+  const int* child = m->B_colind + adr;
+  const int* parent = m->B_colind + padr;
+  int ip = 0;
+  for (int i=0; i < nnz; ) {
+    ip = mji_findDof(parent, pnnz, ip, child[i]);
+    if (ip < 0) {
       mjERROR("child nonzeroes must be subset of parent");
     }
+    int run = 1;
+    while (i+run < nnz && ip+run < pnnz && child[i+run] == parent[ip+run]) {
+      run++;
+    }
+    mju_addTo(mat + 6*(padr + ip), mat + 6*(adr + i), 6*run);
+    i += run;
+    ip += run;
   }
 }
 
