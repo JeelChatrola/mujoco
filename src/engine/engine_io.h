@@ -72,6 +72,9 @@ MJAPI mjtSize mj_sizeModel(const mjModel* m);
 // validate reference fields in a model; return null if valid, error message otherwise
 MJAPI const char* mj_validateReferences(const mjModel* m);
 
+// upper bound on the number of moment entries used by all adhesion actuators
+mjtSize mji_adhesionSize(const mjModel* m, int nadhesion);
+
 // construct sparse representation of dof-dof matrix
 void mj_makeDofDofSparse(int nv, int nC, int nD, int nM,
                          const int* dof_parentid, const int* dof_simplenum,

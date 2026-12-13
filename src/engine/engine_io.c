@@ -2016,15 +2016,59 @@ static const char* validateHistory(int nsample, int dim, int adr, mjtSize nhisto
 }
 
 
+// Rigid contacts only couple the two kinematic chains. Each actuator can use its own
+// chain once, plus one other chain per incident contact, including contacts in the gap.
+// Bound the total over all rows using the arena, independent of runtime collision masks.
+mjtSize mji_adhesionSize(const mjModel* m, int nadhesion) {
+  mjtSize dense = (mjtSize)nadhesion * m->nv;
+  mjtSize contacts = m->narena / sizeof(mjContact);
+  if (!dense || 2*contacts >= dense) {
+    return dense;
+  }
+
+  // Unlike compact M, the legacy mass matrix has one entry per ancestral DOF.
+  mjtSize depth = 0;
+  for (int i=0; i < m->nv; i++) {
+    mjtSize end = i+1 < m->nv ? m->dof_Madr[i+1] : m->nM;
+    mjtSize width = end - m->dof_Madr[i];
+    if (width > depth) {
+      depth = width;
+    }
+  }
+
+  mjtSize own = nadhesion * depth;
+  if (!depth || 2*contacts > (dense-own) / depth) {
+    return dense;
+  }
+
+  // A contact can contribute to multiple actuators on either body.
+  int* counts = (int*)mju_malloc(m->nbody * sizeof(int));
+  mju_zeroInt(counts, m->nbody);
+  int maxcount = 0;
+  for (int i=0; i < m->nactuator; i++) {
+    if (m->actuator_trntype[i] == mjTRN_BODY) {
+      int body = m->actuator_trnid[2*i];
+      counts[body]++;
+      maxcount = mjMAX(maxcount, counts[body]);
+    }
+  }
+  mju_free(counts);
+
+  // Saturate before multiplying: a very large arena need not fit in an int.
+  mjtSize other = 2 * depth * maxcount;
+  return other && contacts <= (dense-own) / other ? own + contacts*other : dense;
+}
+
+
 // return an upper bound on the number of non-zeros written to actuator_moment by mj_transmission,
 // -1 if a transmission or the output rows of an actuator are invalid: each actuator has as many
 // output rows as its transmission writes, with no gaps between actuators;
 // assumes that the other references of the model were already validated;
-// optionally report the capacity with three dense rows per relative orientation servo
+// optionally report the legacy dense capacities for adhesion and relative orientation
 static mjtSize momentSize(const mjModel* m, mjtSize* dense) {
   int nv = m->nv;
   mjtSize count = 0, outadr = 0, extra = 0;
-  int valid = 1;
+  int valid = 1, nadhesion = 0;
 
   for (int i=0; valid && i < m->nactuator; i++) {
     int id = m->actuator_trnid[2*i];
@@ -2076,12 +2120,18 @@ static mjtSize momentSize(const mjModel* m, mjtSize* dense) {
       break;
 
     case mjTRN_BODY:
-      count += nv;
+      nadhesion++;
       break;
 
     default:
       valid = 0;
     }
+  }
+
+  if (valid && nadhesion) {
+    mjtSize capacity = mji_adhesionSize(m, nadhesion);
+    count += capacity;
+    extra += (mjtSize)nadhesion * nv - capacity;
   }
 
   // the rows of the actuators cover all of the outputs
@@ -2100,7 +2150,8 @@ static mjtSize momentSize(const mjModel* m, mjtSize* dense) {
 // and restore compact storage after validating the model. Leave custom sizes alone.
 static mjtSize binaryMomentSize(const mjModel* m, int saving) {
   for (int i=0; i < m->nactuator; i++) {
-    if (m->actuator_trntype[i] != mjTRN_SO3 || m->actuator_trnid[2*i+1] < 0) {
+    if (m->actuator_trntype[i] != mjTRN_BODY &&
+        (m->actuator_trntype[i] != mjTRN_SO3 || m->actuator_trnid[2*i+1] < 0)) {
       continue;
     }
 
