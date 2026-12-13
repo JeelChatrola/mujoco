@@ -2184,6 +2184,41 @@ TEST_F(SensorTest, RangefinderProjectedBounds) {
 }
 
 
+TEST_F(SensorTest, RangefinderCameraBatches) {
+  // A full image of directions, distances and normals would exceed the arena.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <size memory="320K"/>
+    <worldbody>
+      <geom type="plane" size="0 0 .1"/>
+      <body pos="0 0 2">
+        <camera name="depth" resolution="137 67" fovy="90"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <rangefinder camera="depth" data="point normal depth"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  for (int row = 0; row < 67; ++row) {
+    for (int col = 0; col < 137; ++col) {
+      const mjtNum* out = d->sensordata + 7*(row*137 + col);
+      EXPECT_NEAR(out[0], (col-68)*4.0/67, 2e-6);
+      EXPECT_NEAR(out[1], (33-row)*4.0/67, 2e-6);
+      EXPECT_NEAR(out[2], 0, 1e-6);
+      EXPECT_EQ(out[3], 0);
+      EXPECT_EQ(out[4], 0);
+      EXPECT_EQ(out[5], 1);
+      EXPECT_NEAR(out[6], 2, 1e-6);
+    }
+  }
+}
+
 TEST_F(SensorTest, RFCamera) {
   const string xml_path =
       GetTestDataFilePath("engine/testdata/sensor/rfcamera.xml");

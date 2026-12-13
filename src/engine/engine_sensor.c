@@ -907,37 +907,34 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
             }
           }
         } else if (projection == mjPROJ_PERSPECTIVE) {
-          // perspective: all rays share origin, different directions
+          // Bound ray scratch independently of resolution. No geom ids are requested.
           const int npixel = width * height;
+          const int batch = mjMIN(npixel, 4096);
           mj_markStack(d);
-          mjtNum* vec = mjSTACKALLOC(d, 3*npixel, mjtNum);
-          mjtNum* dist = mjSTACKALLOC(d, npixel, mjtNum);
+          mjtNum* vec = mjSTACKALLOC(d, 3*batch, mjtNum);
+          mjtNum* dist = mjSTACKALLOC(d, batch, mjtNum);
           mjtNum* normals = NULL;
           if (dataspec & (1 << mjRAYDATA_NORMAL)) {
-            normals = mjSTACKALLOC(d, 3*npixel, mjtNum);
+            normals = mjSTACKALLOC(d, 3*batch, mjtNum);
           }
 
-          // compute ray directions using helper (normalized)
-          for (int row = 0; row < height; row++) {
-            for (int col = 0; col < width; col++) {
-              int idx = row*width + col;
+          int row = 0, col = 0;
+          for (int remaining = npixel; remaining > 0; remaining -= batch) {
+            int count = mjMIN(remaining, batch);
+            for (int j = 0; j < count; j++) {
               mjtNum origin[3];
-              mju_camPixelRay(origin, vec + 3*idx, cam_xpos, cam_xmat,
+              mju_camPixelRay(origin, vec + 3*j, cam_xpos, cam_xmat,
                               col, row, fx, fy, cx, cy, projection, ortho_extent);
+              if (++col == width) {
+                col = 0;
+                row++;
+              }
             }
-          }
-
-          // cast all rays with normals if needed
-          mj_multiRay(m, d, cam_xpos, vec, NULL, 1, bodyexclude,
-                      NULL, dist, normals, npixel, mjMAXVAL);
-
-          // fill in output for each pixel
-          for (int row = 0; row < height; row++) {
-            for (int col = 0; col < width; col++) {
-              int idx = row*width + col;
-              mjtNum* normal_ptr = normals ? normals + 3*idx : NULL;
-              sensordata = fillRaydata(sensordata, dataspec, dist[idx], cam_xpos,
-                                       vec + 3*idx, normal_ptr, cam_xpos, cam_z);
+            mj_multiRay(m, d, cam_xpos, vec, NULL, 1, bodyexclude,
+                        NULL, dist, normals, count, mjMAXVAL);
+            for (int j = 0; j < count; j++) {
+              sensordata = fillRaydata(sensordata, dataspec, dist[j], cam_xpos,
+                                       vec + 3*j, normals ? normals + 3*j : NULL, cam_xpos, cam_z);
             }
           }
 
