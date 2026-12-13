@@ -29,6 +29,7 @@
 #include "engine/engine_memory.h"
 #include "engine/engine_simd.h"
 #include "engine/engine_sort.h"
+#include "engine/engine_support.h"
 #include "engine/engine_util_blas.h"
 #include "engine/engine_util_errmem.h"
 #include "engine/engine_util_misc.h"
@@ -1663,6 +1664,147 @@ mjtNum mj_ray(const mjModel* m, const mjData* d, const mjtNum pnt[3], const mjtN
 }
 
 
+// minimum projection of a unit ray on the vector to a bounding sphere's center
+static inline mjtNum ray_coneThreshold(mjtNum len, mjtNum rpad) {
+  if (len > rpad) {
+    mjtNum ratio = rpad / len;
+    return len*mju_sqrt((1 - ratio)*(1 + ratio)) - mjRAY_BOUNDEPS*len;
+  }
+  return -INFINITY;
+}
+
+
+// Project one axis of a camera-space bounding box.  Bounds are half open.
+static void ray_pixelRange(mjtNum center, mjtNum radius, mjtNum znear, mjtNum zfar,
+                           mjtNum focal, mjtNum principal, int size, int* begin, int* end) {
+  mjtNum lo = center - radius, hi = center + radius;
+  mjtNum u = principal + focal * lo / (lo < 0 ? znear : zfar);
+  mjtNum v = principal + focal * hi / (hi > 0 ? znear : zfar);
+  // A pixel samples the ray at its center.
+  *begin = ray_clampFloor(mju_ceil(u-0.5), 0, size);
+  *end = ray_clampFloor(v-0.5, -1, size-1) + 1;
+}
+
+
+// Intersect each visible geom only with pixels covered by its projected bound.
+// The caller provides room for distance and, when requested, a normal at each pixel.
+int mji_rayCamera(const mjModel* m, const mjData* d, int cam, int stride, int normals,
+                  mjtNum* hits) {
+  int width = m->cam_resolution[2*cam];
+  int height = m->cam_resolution[2*cam+1];
+  const mjtNum* pos = d->cam_xpos + 3*cam;
+  const mjtNum* mat = d->cam_xmat + 9*cam;
+  int projection = m->cam_projection[cam];
+  int perspective = projection == mjPROJ_PERSPECTIVE;
+  mjtNum fx, fy, cx, cy, extent;
+  mju_camIntrinsics(m, cam, &fx, &fy, &cx, &cy, &extent);
+  if (!(fx > 0 && fy > 0) || !isfinite(fx) || !isfinite(fy) ||
+      (!perspective && !(extent > 0))) {
+    return 0;
+  }
+
+  // Many large overlapping bounds favor reusing each ray across all geoms.
+  // Estimate total coverage in image areas. Perspective rays already have
+  // SIMD culling in mj_multiRay, so require a sparser projection there.
+  mjtNum budget = perspective ? 1 + m->ngeom/(mjtNum)128 : m->ngeom/(mjtNum)8;
+  mjtNum scale = perspective ? 2*mju_max(fx/width, fy/height) : 2/extent;
+  for (int g=0; g < m->ngeom; g++) {
+    if (ray_eliminate(m, g, NULL, 1, m->cam_bodyid[cam])) {
+      continue;
+    }
+    mjtNum r = m->geom_rbound[g];
+    mjtNum span = 1;
+    if (r > 0 && m->geom_type[g] != mjGEOM_SDF) {
+      span = scale*r;
+      if (perspective) {
+        mjtNum delta[3];
+        mju_sub3(delta, pos, d->geom_xpos + 3*g);
+        mjtNum z = delta[0]*mat[2] + delta[1]*mat[5] + delta[2]*mat[8];
+        if (z < -r) continue;
+        span /= mju_max(mjMINVAL, z-r);
+      }
+    }
+    budget -= mju_min(1, span*span);
+    if (budget <= 0) {
+      return 0;
+    }
+  }
+
+  for (int i=0; i < width*height; i++) {
+    hits[i*stride] = -1;
+  }
+
+  // Visit geoms in increasing order so ties keep the lowest geom id.
+  for (int g=0; g < m->ngeom; g++) {
+    if (ray_eliminate(m, g, NULL, 1, m->cam_bodyid[cam])) {
+      continue;
+    }
+
+    int x0 = 0, x1 = width, y0 = 0, y1 = height;
+    mjtNum rbound = m->geom_rbound[g];
+    mjtNum dif[3], rpad = 0, threshold = -INFINITY;
+    int bounded = rbound > 0 && m->geom_type[g] != mjGEOM_SDF;
+    if (bounded) {
+      mjtNum local[3];
+      mju_sub3(dif, d->geom_xpos + 3*g, pos);
+      mju_mulMatTVec3(local, mat, dif);
+      mjtNum len = mju_norm3(dif);
+      rpad = rbound + mjRAY_BOUNDEPS*(len + rbound);
+      mjtNum radius = rpad;
+      if (perspective) {
+        if (len > mjMAXVAL + rbound) {
+          continue;
+        }
+        threshold = ray_coneThreshold(len, rpad);
+        // Convert the cone test's projection tolerance to a radial allowance.
+        radius += mju_sqrt(2*mjRAY_BOUNDEPS)*len;
+      } else {
+        // Orthographic origins are rounded after adding the camera position.
+        radius += mjRAY_BOUNDEPS*(mju_norm3(pos) + mju_abs(extent));
+      }
+
+      mjtNum znear = perspective ? -local[2] - radius : extent/2;
+      mjtNum zfar = perspective ? -local[2] + radius : extent/2;
+      if (local[2] > radius) {
+        continue;
+      }
+      // Boxes straddling the perspective camera plane cover the full image.
+      if (znear > mjMINVAL) {
+        ray_pixelRange(local[0], radius, znear, zfar, fx, cx, width, &x0, &x1);
+        ray_pixelRange(-local[1], radius, znear, zfar, fy, cy, height, &y0, &y1);
+      }
+    }
+
+    if (x0 >= x1) continue;
+    for (int y=y0; y < y1; y++) {
+      for (int x=x0; x < x1; x++) {
+        mjtNum* hit = hits + (y*width + x)*stride;
+        mjtNum origin[3], vec[3], normal[3];
+        mju_camPixelRay(origin, vec, pos, mat, x, y, fx, fy, cx, cy, projection, extent);
+        if (bounded) {
+          mjtNum dir[3], len = mju_norm3(vec);
+          mju_scl3(dir, vec, 1/len);
+          if (perspective) {
+            mjtNum proj = mju_dot3(dir, dif);
+            if (proj < threshold || (hit[0] >= 0 && proj-rpad > hit[0]*(len*(1+mjRAY_BOUNDEPS)))) {
+              continue;
+            }
+          } else if (ray_cull(m, d, g, origin, dir, len, hit[0])) {
+            continue;
+          }
+        }
+        mjtNum dist = ray_geom(m, d, g, origin, vec, normals ? normal : NULL);
+        if (dist >= 0 && (hit[0] < 0 || dist < hit[0])) {
+          hit[0] = dist;
+          if (normals) mju_copy3(hit+1, normal);
+        }
+      }
+    }
+  }
+  return 1;
+}
+
+
 // entry for sorting bounded geoms front-to-back from ray source
 typedef struct {
   mjtNum dmin;
@@ -1796,12 +1938,7 @@ void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum*
       bnd_gid[k] = g;
 
       // unit ray hits sphere (c, rpad) iff dot(dir, c) >= sqrt(clen^2 - rpad^2)
-      if (clen > rpad) {
-        mjtNum ratio = rpad / clen;
-        thresh[k] = clen*mju_sqrt((1 - ratio)*(1 + ratio)) - mjRAY_BOUNDEPS*clen;
-      } else {
-        thresh[k] = -INFINITY;
-      }
+      thresh[k] = ray_coneThreshold(clen, rpad);
     }
 
     // pad tail lanes with impossible threshold so SIMD loop needs no tail branch

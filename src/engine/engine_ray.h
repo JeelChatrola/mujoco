@@ -38,6 +38,11 @@ MJAPI mjtNum mj_ray(const mjModel* m, const mjData* d, const mjtNum pnt[3], cons
                     const mjtByte* geomgroup, mjtBool flg_static, int bodyexclude,
                     int geomid[1], mjtNum normal[3]);
 
+// intersect projected camera rays, writing distance and optional normal to each pixel
+// return 0 without writing if the projected bounds cover too much of the image
+int mji_rayCamera(const mjModel* m, const mjData* d, int cam, int stride, int normals,
+                  mjtNum* hits);
+
 // intersect ray with hfield, compute normal if given
 MJAPI mjtNum mj_rayHfield(const mjModel* m, const mjData* d, int geomid,
                           const mjtNum pnt[3], const mjtNum vec[3], mjtNum normal[3]);

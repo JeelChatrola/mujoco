@@ -2100,6 +2100,90 @@ TEST_F(SensorTest, RangefinderCamera) {
   }
 }
 
+TEST_F(SensorTest, RangefinderProjectedBounds) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <replicate count="12" offset=".15 0 0">
+        <replicate count="12" offset="0 .15 0">
+          <geom pos="-.825 -.825 0" size=".06"/>
+        </replicate>
+      </replicate>
+      <geom type="box" pos="0 0 .5" size=".15 .1 .05"/>
+      <geom size="1.5" rgba="1 1 1 0"/>
+      <body pos="0 0 2">
+        <geom size="2"/>
+        <camera name="ortho" euler="8 -5 19" resolution="17 11"
+                projection="orthographic" fovy="2"/>
+        <camera name="persp" euler="8 -5 19" resolution="17 11" fovy="55"/>
+      </body>
+    </worldbody>
+    <sensor>
+      <rangefinder camera="ortho" data="dist dir origin point normal depth"/>
+      <rangefinder camera="persp" data="dist dir origin point normal depth"/>
+      <rangefinder camera="ortho" data="dist"/>
+      <rangefinder camera="persp" data="point normal"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  for (int cam = 0; cam < 2; ++cam) {
+    const mjtNum* mat = d->cam_xmat + 9*cam;
+    const mjtNum* pos = d->cam_xpos + 3*cam;
+    const mjtNum forward[3] = {-mat[2], -mat[5], -mat[8]};
+    int hits = 0;
+    for (int row = 0; row < 11; ++row) {
+      for (int col = 0; col < 17; ++col) {
+        int pixel = row*17 + col;
+        mjtNum origin[3], dir[3], normal[3], point[3] = {};
+        if (cam == 0) {
+          mjtNum offset[3] = {(col-8) / mjtNum(8.5), (5-row) / mjtNum(5.5), 0};
+          mju_mulMatVec3(origin, mat, offset);
+          mju_addTo3(origin, pos);
+          mju_copy3(dir, forward);
+        } else {
+          mjtNum f = 0.5f / mju_tan(m->cam_fovy[cam] * (mjtNum(mjPI)/360)) * 11;
+          mjtNum local[3] = {(col-8) / f, (5-row) / f, -1};
+          mju_mulMatVec3(dir, mat, local);
+          mju_normalize3(dir);
+          mju_copy3(origin, pos);
+        }
+
+        mjtNum dist = mj_ray(m.get(), d.get(), origin, dir, nullptr, 1, m->cam_bodyid[cam],
+                             nullptr, normal);
+        if (dist >= 0) {
+          mju_addScl3(point, origin, dir, dist);
+          hits++;
+        }
+        const mjtNum* out = d->sensordata + m->sensor_adr[cam] + pixel*14;
+        EXPECT_EQ(out[0], dist);
+        for (int k = 0; k < 3; ++k) {
+          EXPECT_EQ(out[1+k], dist >= 0 ? dir[k] : 0);
+          EXPECT_EQ(out[4+k], origin[k]);
+          EXPECT_EQ(out[7+k], point[k]);
+          EXPECT_EQ(out[10+k], normal[k]);
+        }
+        EXPECT_NEAR(out[13], dist >= 0 ? dist*mju_dot3(dir, forward) : -1, 1e-6);
+        if (cam == 0) {
+          EXPECT_EQ(d->sensordata[m->sensor_adr[2] + pixel], dist);
+        } else {
+          for (int k = 0; k < 6; ++k) {
+            EXPECT_EQ(d->sensordata[m->sensor_adr[3] + 6*pixel + k], out[7+k]);
+          }
+        }
+      }
+    }
+    EXPECT_GT(hits, 0);
+    EXPECT_LT(hits, 17*11);
+  }
+}
+
+
 TEST_F(SensorTest, RFCamera) {
   const string xml_path =
       GetTestDataFilePath("engine/testdata/sensor/rfcamera.xml");
