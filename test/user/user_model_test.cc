@@ -2165,10 +2165,11 @@ TEST_F(DiscardVisualTest, FindElementAfterDiscard) {
       <body name="b">
         <joint/>
         <geom name="vis1" type="mesh" mesh="vismesh" contype="0" conaffinity="0" material="mat"/>
-        <geom name="vis2" size=".2" contype="0" conaffinity="0"/>
         <geom name="col1" size=".1"/>
+        <geom name="vis2" size=".2" contype="0" conaffinity="0"/>
         <geom name="col2" type="mesh" mesh="colmesh"/>
         <geom name="col3" size=".1" pos="1 0 0"/>
+        <geom name="vis3" size=".1" contype="0" conaffinity="0"/>
       </body>
     </worldbody>
   </mujoco>
@@ -2184,15 +2185,18 @@ TEST_F(DiscardVisualTest, FindElementAfterDiscard) {
   // discarded elements are not found
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_GEOM, "vis1"), IsNull());
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_GEOM, "vis2"), IsNull());
+  EXPECT_THAT(mjs_findElement(spec, mjOBJ_GEOM, "vis3"), IsNull());
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_MESH, "vismesh"), IsNull());
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_MATERIAL, "mat"), IsNull());
   EXPECT_THAT(mjs_findElement(spec, mjOBJ_TEXTURE, "tex"), IsNull());
 
-  // surviving elements are found under their own names, at their new ids
+  // surviving elements retain their relative order and have consecutive ids
+  int id = 0;
   for (const char* name : {"col1", "col2", "col3"}) {
     mjsElement* el = mjs_findElement(spec, mjOBJ_GEOM, name);
     ASSERT_THAT(el, NotNull()) << name;
     EXPECT_STREQ(mjs_getString(mjs_getName(el)), name);
+    EXPECT_EQ(mjs_getId(el), id++);
     EXPECT_EQ(mjs_getId(el), mj_name2id(model, mjOBJ_GEOM, name));
   }
   mjsElement* colmesh = mjs_findElement(spec, mjOBJ_MESH, "colmesh");

@@ -5469,26 +5469,27 @@ int mjCModel::DiscardVisual(const mjVFS* vfs) {
     def->Material().del_textures();
   }
   for (mjCMaterial* material : materials_) { material->del_textures(); }
-  for (mjCMaterial* material : discardmaterials) {
-    materials_.erase(std::remove(materials_.begin(), materials_.end(), material), materials_.end());
-    material->Release();
-  }
-  for (mjCTexture* texture : discardtextures) {
-    textures_.erase(std::remove(textures_.begin(), textures_.end(), texture), textures_.end());
-    texture->Release();
-  }
+
+  // Compact each list once, in order, while the ids still index the keep flags.
+  auto compact = [](auto& list, const std::vector<bool>& keep) {
+    auto discard = [&](const auto* obj) { return !keep[obj->id]; };
+    list.erase(std::remove_if(list.begin(), list.end(), discard), list.end());
+  };
+  compact(materials_, keepmaterial);
+  compact(textures_, keeptexture);
+  for (mjCMaterial* material : discardmaterials) { material->Release(); }
+  for (mjCTexture* texture : discardtextures) { texture->Release(); }
   for (mjCMaterial* material : materials_) { material->id = -1; }
   for (mjCTexture* texture : textures_) { texture->id = -1; }
 
-  // geoms and meshes; the lists of the tree hold the geoms, empty them before any is released
-  ResetTreeLists();
-  for (mjCGeom* geom : discardgeoms) {
-    std::vector<mjCGeom*>& geoms = geom->body->geoms;
-    geoms.erase(std::remove(geoms.begin(), geoms.end(), geom), geoms.end());
-    geom->Release();
+  // Filter body lists before resetting geom ids, then clear the tree lists before release.
+  if (!discardgeoms.empty()) {
+    for (mjCBody* body : bodies_) { compact(body->geoms, keepgeom); }
   }
+  ResetTreeLists();
+  for (mjCGeom* geom : discardgeoms) { geom->Release(); }
+  compact(meshes_, keepmesh);
   for (mjCMesh* mesh : discardmeshes) {
-    meshes_.erase(std::remove(meshes_.begin(), meshes_.end(), mesh), meshes_.end());
     DeleteInstances(meshinstances_, mesh);
     mesh->id = -1;
     mesh->Release();
