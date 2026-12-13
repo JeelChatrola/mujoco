@@ -1150,6 +1150,58 @@ TEST_F(SetConstTest, InertiaAcrossSiblingBranches) {
   }
 }
 
+TEST_F(SetConstTest, SparseInertiaSkipsUnrelatedTrees) {
+  // The selected joints have rotating parents. Each norm also needs the
+  // responses of unselected dofs in the touched trees, including the last.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <joint armature=".1"/>
+      <geom size=".1" mass=".3" pos=".1 .2 .3" contype="0" conaffinity="0"/>
+    </default>
+    <worldbody>
+      <body><joint type="ball"/><geom/>
+        <body pos=".1 .3 .5">
+          <joint name="a" axis="1 2 3"/><geom/><site name="s0"/>
+        </body>
+      </body>
+      <replicate count="31" offset=".1 0 0"><body><joint/><geom/></body></replicate>
+      <body><joint name="b"/><geom/></body>
+      <replicate count="15" offset="0 .1 0"><body><joint/><geom/></body></replicate>
+      <body><freejoint/><geom/>
+        <body pos=".3 .2 .1">
+          <joint name="c" axis="3 1 2"/><geom/><site name="s1"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="route">
+        <joint joint="c" coef=".43"/><joint joint="a" coef="-1"/><joint joint="b" coef="2"/>
+      </fixed>
+    </tendon>
+    <actuator>
+      <position tendon="route" kp="1" dampratio=".3"/>
+      <motor site="s1" refsite="s0" gear="1 2 3 4 5 6"/>
+    </actuator>
+  </mujoco>)";
+  MjModelPtr m = LoadModelFromString(xml);
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  int nv = m->nv;
+  std::vector<mjtNum> jac(nv), tmp(nv);
+  mju_sparse2dense(jac.data(), d->ten_J, 1, nv, m->ten_J_rownnz, m->ten_J_rowadr,
+                   m->ten_J_colind);
+  mj_solveM(m.get(), d.get(), tmp.data(), jac.data(), 1);
+  EXPECT_EQ(m->tendon_invweight0[0], mju_dot(jac.data(), tmp.data(), nv));
+  for (int i = 0; i < m->nout; ++i) {
+    mju_sparse2dense(jac.data(), d->actuator_moment, 1, nv, d->moment_rownnz + i,
+                     d->moment_rowadr + i, d->moment_colind);
+    mj_solveM(m.get(), d.get(), tmp.data(), jac.data(), 1);
+    EXPECT_EQ(m->actuator_acc0[i], mju_norm(tmp.data(), nv));
+  }
+}
+
 TEST_F(SetConstTest, DampRatioInertia) {
   constexpr char xml[] = R"(
   <mujoco>
