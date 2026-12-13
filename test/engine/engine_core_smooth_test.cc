@@ -6416,5 +6416,59 @@ TEST_F(CoreSmoothTest, FlexDynamicBVHBitExact) {
   }
 }
 
+TEST_F(CoreSmoothTest, AdhesionMomentsWithActiveAndGapContacts) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <geom size=".1" gap=".03" condim="6"/>
+      <joint type="slide" axis="0 0 1"/>
+      <adhesion ctrlrange="0 1"/>
+    </default>
+    <worldbody>
+      <body name="plate"><geom type="plane" size="1 1 .1"/></body>
+      <body name="a" pos="-.4 0 .09"><joint/><geom/></body>
+      <body name="b" pos="0 0 .11"><joint/><geom/></body>
+      <body name="c" pos=".4 0 .5"><joint/><geom/></body>
+    </worldbody>
+    <actuator>
+      <adhesion body="plate"/>
+      <adhesion body="a"/>
+      <adhesion body="c"/>
+      <adhesion body="b"/>
+      <adhesion body="plate"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+
+  for (mjtJacobian jac : {mjJAC_DENSE, mjJAC_SPARSE}) {
+    m->opt.jacobian = jac;
+    for (mjtCone cone : {mjCONE_ELLIPTIC, mjCONE_PYRAMIDAL}) {
+      m->opt.cone = cone;
+      mj_resetData(m.get(), d.get());
+      // The plate touches both sliders, first with one active contact, then only gaps.
+      for (mjtNum lift : {0.0, 0.02}) {
+        d->qpos[0] = lift;
+        mj_forward(m.get(), d.get());
+        ASSERT_EQ(d->ncon, 2);
+        ASSERT_EQ(d->nefc, lift ? 0 : (cone == mjCONE_ELLIPTIC ? 6 : 10));
+        ASSERT_THAT(absl::Span<const int>(d->moment_rownnz, 5), ElementsAre(2, 1, 0, 1, 2));
+        EXPECT_THAT(absl::Span<const int>(d->moment_rowadr, 5), ElementsAre(0, 2, 3, 3, 4));
+        EXPECT_THAT(absl::Span<const int>(d->moment_colind, 6), ElementsAre(0, 1, 0, 1, 0, 1));
+        for (int k = 0; k < 6; ++k) {
+          EXPECT_NEAR(d->actuator_moment[k], k == 2 || k == 3 ? -1 : -0.5, 1e-6);
+        }
+      }
+
+      d->qpos[0] = d->qpos[1] = 1;
+      mj_forward(m.get(), d.get());
+      ASSERT_EQ(d->ncon, 0);
+      EXPECT_THAT(absl::Span<const int>(d->moment_rownnz, 5), Each(0));
+    }
+  }
+}
+
 }  // namespace
 }  // namespace mujoco
