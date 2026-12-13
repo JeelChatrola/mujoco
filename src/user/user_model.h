@@ -466,7 +466,7 @@ class mjCModel : public mjCModel_, private mjSpec {
   void CopyPlugins(mjModel*);             // copy plugin data
   int  CountTendonDofs(const mjModel* m,  // compute number of dofs for a given tendon
                        int            id);
-  int  CountNJmom(const mjModel* m);  // compute number of non-zeros in actuator_moment matrix
+  mjtSize CountNJmom(const mjModel* m);  // compute number of non-zeros in actuator_moment matrix
 
   // return the plugin instances that elements or defaults reference by name or point to, including
   // the elements in the subtree of body, which can be outside the tree

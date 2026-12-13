@@ -3278,22 +3278,17 @@ int mjCModel::CountTendonDofs(const mjModel* m, int id) {
   return count;
 }
 
-int mjCModel::CountNJmom(const mjModel* m) {
+mjtSize mjCModel::CountNJmom(const mjModel* m) {
   int nactuator = m->nactuator;
   int nv        = m->nv;
 
-  int count = 0;
+  mjtSize count = 0;
   for (int i = 0; i < nactuator; i++) {
     // extract info
     int id = m->actuator_trnid[2 * i];
 
     // process according to transmission type
     switch ((mjtTrn)m->actuator_trntype[i]) {
-      case mjTRN_SO3:
-        // ball joint: 3 identity rows; site+refsite: 3 dense rows
-        count += m->actuator_trnid[2 * i + 1] >= 0 ? 3 * nv : 3;
-        break;
-
       case mjTRN_JOINT:
       case mjTRN_JOINTINPARENT:
         switch ((mjtJoint)m->jnt_type[id]) {
@@ -3320,10 +3315,19 @@ int mjCModel::CountNJmom(const mjModel* m) {
         count += CountTendonDofs(m, id);
         break;
 
+      case mjTRN_SO3:
       case mjTRN_SITE: {
-        int refid    = m->actuator_trnid[2 * i + 1];
+        int refid = m->actuator_trnid[2 * i + 1];
+        bool so3 = m->actuator_trntype[i] == mjTRN_SO3;
+        if (so3 && refid == -1) {
+          count += 3;  // ball joint: one identity entry per row
+          break;
+        }
+
+        // Relative site Jacobians have no columns on the common ancestral chain.
         int ref_body = refid >= 0 ? m->site_bodyid[refid] : 0;
-        count += mj_mergeChain(m, nullptr, m->site_bodyid[id], ref_body, /*flg_skipcommon=*/1);
+        int ndof = mj_mergeChain(m, nullptr, m->site_bodyid[id], ref_body, /*flg_skipcommon=*/1);
+        count += (so3 ? 3 : 1) * static_cast<mjtSize>(ndof);
       } break;
 
       case mjTRN_BODY:
