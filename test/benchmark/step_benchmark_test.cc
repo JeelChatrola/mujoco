@@ -191,5 +191,40 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepSiteActuators(benchmark::State& state) {
 }
 BENCHMARK(BM_StepSiteActuators)->Arg(1)->Arg(128)->Arg(512)->Arg(1024);
 
+// A diagonal implicit system exposes work spent looking for absent entries.
+void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_StepImplicitPendulums(benchmark::State& state) {
+  MujocoErrorTestGuard guard;
+  mjSpec* spec = mj_makeSpec();
+  spec->option.integrator = mjINT_IMPLICIT;
+  spec->option.disableflags |= mjDSBL_CONTACT;
+  mjsBody* world = mjs_findBody(spec, "world");
+  for (int i = 0; i < state.range(0); ++i) {
+    mjsBody* body = mjs_addBody(world, nullptr);
+    body->pos[0] = i;
+    mjsJoint* joint = mjs_addJoint(body, nullptr);
+    joint->axis[1] = 1;
+    joint->axis[2] = 0;
+    joint->damping[0] = .1;
+    mjsGeom* geom = mjs_addGeom(body, nullptr);
+    geom->size[0] = .05;
+    geom->mass = 1;
+    geom->pos[0] = .25;
+  }
+  MjModelPtr model(mj_compile(spec, nullptr));
+  if (!model) {
+    state.SkipWithError(mjs_getError(spec));
+    mj_deleteSpec(spec);
+    return;
+  }
+  mj_deleteSpec(spec);
+  MjDataPtr data = MakeData(model);
+  mj_step(model.get(), data.get());
+  for (auto s : state) {
+    mj_step(model.get(), data.get());
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+BENCHMARK(BM_StepImplicitPendulums)->Arg(64)->Arg(1024)->Arg(8192)->Arg(16384);
+
 }  // namespace
 }  // namespace mujoco

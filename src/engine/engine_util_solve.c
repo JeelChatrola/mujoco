@@ -2549,33 +2549,40 @@ void mju_solveLU6(mjtNum x[6], const mjtNum LU[36], const mjtNum b[6], const int
 
 //------------------------------ sparse LU factorization -------------------------------------------
 
-// sparse reverse-order LU factorization, no fill-in (assuming tree topology)
-//   result: LU = L + U; original = (U+I) * L; scratch size is n
-//   clamp pivots with magnitude below mjMINVAL, return first clamped dof index or -1 if none
-int mju_factorLUSparse(mjtNum* LU, int n, int* scratch,
-                       const int* rownnz, const int* rowadr, const int* colind,
-                       const int* index) {
-  int* remaining = scratch;
-  int clamped = -1;
-
-  // set remaining = rownnz
-  if (index) {
-    for (int i=0; i < n; i++) {
-      remaining[i] = rownnz[index[i]];
-    }
-  } else {
-    mju_copyInt(remaining, rownnz, n);
+// Index of a descendant in a dof row. In depth-first order, the diagonal and
+// descendants are consecutive. Fall back to a sorted lookup for other orderings.
+static inline int descendantIndex(const int* colind, int diagonal, int end, int column) {
+  int offset = column - colind[diagonal];
+  if (offset > 0 && offset < end-diagonal && colind[diagonal+offset] == column) {
+    return diagonal + offset;
   }
 
-  // diagonal elements (i,i)
+  int lo = diagonal+1, hi = end;
+  while (lo < hi) {
+    int mid = lo + (hi-lo)/2;
+    if (colind[mid] < column) {
+      lo = mid+1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo >= end || colind[lo] != column) {
+    mjERROR("requires fill-in");
+  }
+  return lo;
+}
+
+
+// sparse reverse-order LU factorization, no fill-in (assuming tree topology)
+//   result: LU = L + U; original = (U+I) * L
+//   clamp pivots with magnitude below mjMINVAL, return first clamped dof index or -1 if none
+int mju_factorLUSparse(mjtNum* LU, int n, const int* rownnz, const int* rowadr,
+                       const int* diag, const int* colind, const int* index) {
+  int clamped = -1;
   for (int r=n-1; r >= 0; r--) {
     int i = index ? index[r] : r;
-
-    // get address of last remaining element of row i, adjust remaining counter
-    int ii = rowadr[i] + remaining[r] - 1;
-    remaining[r]--;
-
-    // make sure ii is on diagonal
+    int start = rowadr[i];
+    int ii = start + diag[i];
     if (colind[ii] != i) {
       mjERROR("missing diagonal element");
     }
@@ -2588,56 +2595,23 @@ int mju_factorLUSparse(mjtNum* LU, int n, int* scratch,
       }
     }
 
-    // rows j above i
-    for (int c=r-1; c >= 0; c--) {
-      int j = index ? index[c] : c;
+    // D has symmetric sparsity, even when the values are asymmetric. The
+    // columns before the pivot are exactly the rows above it to eliminate.
+    for (int ij=ii-1; ij >= start; ij--) {
+      int j = colind[ij];
+      int first = rowadr[j], jj = first + diag[j];
+      int ji = descendantIndex(colind, jj, first+rownnz[j], i);
+      LU[ji] /= LU[ii];
+      mjtNum scale = -LU[ji];
 
-      // get address of last remaining element of row j
-      int ji = rowadr[j] + remaining[c] - 1;
-
-      // process row j if (j,i) is non-zero
-      if (colind[ji] == i) {
-        // adjust remaining counter
-        remaining[c]--;
-
-        // (j,i) = (j,i) / (i,i)
-        LU[ji] = LU[ji] / LU[ii];
-        mjtNum LUji = LU[ji];
-
-        // (j,k) = (j,k) - (i,k) * (j,i) for k<i; handle incompatible sparsity
-        int icnt = rowadr[i], jcnt = rowadr[j];
-        while (jcnt < rowadr[j]+remaining[c]) {
-          // both non-zero
-          if (colind[icnt] == colind[jcnt]) {
-            // update LU, advance counters
-            LU[jcnt++] -= LU[icnt++] * LUji;
-          }
-
-          // only (j,k) non-zero
-          else if (colind[icnt] > colind[jcnt]) {
-            // advance j counter
-            jcnt++;
-          }
-
-          // only (i,k) non-zero
-          else {
-            mjERROR("requires fill-in");
-          }
-        }
-
-        // make sure both rows fully processed
-        if (icnt != rowadr[i]+remaining[r] || jcnt != rowadr[j]+remaining[c]) {
-          mjERROR("row processing incomplete");
-        }
+      // Both rows start with the same ancestors through j. When there are no
+      // intervening sibling branches, the entire update is contiguous.
+      int common = ji-first == diag[i] ? diag[i] : diag[j]+1;
+      mji_addToScl(LU+first, LU+start, scale, common);
+      for (int ik=start+common; ik < ii; ik++) {
+        int jk = descendantIndex(colind, jj, ji, colind[ik]);
+        LU[jk] += LU[ik] * scale;
       }
-    }
-  }
-
-  // make sure remaining points to diagonal
-  for (int r=0; r < n; r++) {
-    int i = index ? index[r] : r;
-    if (remaining[r] < 0 || colind[rowadr[i]+remaining[r]] != i) {
-      mjERROR("unexpected sparse matrix structure");
     }
   }
 

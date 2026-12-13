@@ -2501,9 +2501,8 @@ void mj_implicitSkip(const mjModel* m, mjData* d, int skipfactor) {
     // standard factorization (implicit / implicitfast)
     int clamped;
     if (m->opt.integrator == mjINT_IMPLICIT) {
-      int* scratch = mjSTACKALLOC(d, nv, int);
-      clamped = mju_factorLUSparse(d->qLU, nv, scratch,
-                                   m->D_rownnz, m->D_rowadr, m->D_colind, dof_awake_ind);
+      clamped = mju_factorLUSparse(d->qLU, nv, m->D_rownnz, m->D_rowadr, m->D_diag,
+                                   m->D_colind, dof_awake_ind);
     } else {
       clamped = mj_factorI(d->qH, d->qHDiagInv, nv,
                            m->M_rownnz, m->M_rowadr, m->M_colind, dof_awake_ind);

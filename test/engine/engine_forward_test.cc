@@ -392,6 +392,61 @@ TEST_F(ImplicitIntegratorTest, EulerImplicitEquivalent) {
               Pointwise(MjNear(1e-14, 1e-6), qposEuler));
 }
 
+// Reconstruct the asymmetric implicit matrix from its factors. The second
+// branch skips a sibling column, and sleeping trees leave gaps in the dof list.
+TEST_F(ImplicitIntegratorTest, SparseLUAroundSleepingTrees) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <option integrator="implicit">
+      <flag sleep="enable" contact="disable" gravity="disable"/>
+    </option>
+    <default>
+      <geom size=".1" pos=".2 .3 .1" mass="1"/>
+      <joint damping=".1"/>
+    </default>
+    <worldbody>
+      <body sleep="init"><joint/><geom/></body>
+      <body>
+        <joint/><geom/>
+        <body pos=".5 0 0"><joint axis="1 0 0"/><geom/></body>
+        <body pos="0 .5 0">
+          <joint axis="0 1 0"/><geom/>
+          <body pos="0 0 .5"><joint/><geom/></body>
+        </body>
+      </body>
+      <body sleep="init"><joint/><geom/></body>
+      <body><joint type="slide"/><geom/></body>
+    </worldbody>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  constexpr int n = 7;
+  ASSERT_EQ(m->nv, n);
+  const mjtNum vel[n] = {0, 1, 2, 3, 4, 0, 5};
+  mju_copy(d->qvel, vel, n);
+  mj_step(m.get(), d.get());
+  ASSERT_EQ(d->nv_awake, 5);
+
+  mjtNum lu[n*n], mat[n*n], deriv[n*n];
+  mju_sparse2dense(lu, d->qLU, n, n, m->D_rownnz, m->D_rowadr, m->D_colind);
+  mju_sparse2dense(deriv, d->qDeriv, n, n, m->D_rownnz, m->D_rowadr, m->D_colind);
+  mj_fullM(m.get(), d.get(), mat);
+  mju_addToScl(mat, deriv, -m->opt.timestep, n*n);
+
+  // A = (I + U) L on the active dofs.
+  for (int i : {1, 2, 3, 4, 6}) {
+    for (int j : {1, 2, 3, 4, 6}) {
+      mjtNum value = i >= j ? lu[i*n+j] : 0;
+      for (int k=i+1; k < n; k++) {
+        if (k >= j) value += lu[i*n+k]*lu[k*n+j];
+      }
+      EXPECT_NEAR(value, mat[i*n+j], MjTol(1e-14, 1e-6)) << i << ", " << j;
+    }
+  }
+}
+
 // Joint and actuator damping should integrate identically under implicit
 TEST_F(ImplicitIntegratorTest, JointActuatorEquivalent) {
   const std::string xml_path = GetTestDataFilePath(kDampedActuatorsPath);
