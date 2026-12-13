@@ -92,6 +92,27 @@ def collision(count, kind):
     </mujoco>"""
 
 
+def targets(count, fixed):
+    """Four moving targets can hit a layer whose members cannot hit one another."""
+    joint = '' if fixed else '<freejoint/>'
+    flags = '' if fixed else 'contype="2" conaffinity="1"'
+    return f"""
+    <mujoco>
+      <size memory="512M"/>
+      <option jacobian="sparse" solver="CG" iterations="5"/>
+      <worldbody>
+        <replicate count="{count}" offset=".00001 0 0">
+          <body pos="0 0 .0095">{joint}<geom size=".01" mass=".02" {flags}/></body>
+        </replicate>
+        <replicate count="4" offset=".01 0 0">
+          <body pos=".012 0 -.01045">
+            <freejoint/><geom size=".01" mass=".02" contype="1" conaffinity="2"/>
+          </body>
+        </replicate>
+      </worldbody>
+    </mujoco>"""
+
+
 def camera(n, kind):
     """A moving depth sensor scanning a grid, a stack of boxes or a single plane."""
     projection = 'orthographic' if kind == 'ortho' else 'perspective'
@@ -143,6 +164,8 @@ CASES = {
     'separate': ('collision', [(16, 1024), (4096, 16)]),
     'filter': ('collision', [(16, 1024), (1024, 32), (4096, 8)]),
     'layer': ('collision', [(16, 1024), (1024, 32), (4096, 8)]),
+    'targets': ('collision', [(128, 128), (2048, 8), (4096, 4)]),
+    'fixed': ('collision', [(128, 128), (2048, 8), (4096, 4)]),
     'disabled': ('collision', [(4096, 16), (12288, 4)]),
     'parse': ('parse', [(16, 0), (1024, 0), (8192, 0)]),
     'ortho': ('camera', [(4, 12), (16, 3), (32, 2), (64, 1)]),
@@ -161,6 +184,8 @@ def scene(out, name, n):
         xml = pads(n, name == 'gripper', 'pyramidal' if name == 'pyramidal' else 'elliptic')
     elif name in ('touch', 'contact', 'both'):
         xml = sensors(n, name)
+    elif name in ('targets', 'fixed'):
+        xml = targets(n, name == 'fixed')
     elif CASES[name][0] == 'camera':
         xml = camera(n, name)
     else:
