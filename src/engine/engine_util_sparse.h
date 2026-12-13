@@ -214,6 +214,40 @@ MJAPI void mju_lower2SymMap(int* map, int nr,
 //------------------------------- inlined functions ------------------------------------------------
 
 
+// Find a dof at or after start in a strictly increasing row, or -1 if absent.
+// Body rows usually have a contiguous subtree at the end, after their ancestors.
+static inline
+int mji_findDof(const int* cols, int nnz, int start, int dof) {
+  if (start >= nnz || cols[start] > dof) {
+    return -1;
+  }
+  if (cols[start] == dof) {
+    return start;
+  }
+
+  int distance = cols[nnz-1] - dof;
+  if (distance < 0) {
+    return -1;
+  }
+  if (distance < nnz-start && cols[nnz-1-distance] == dof) {
+    return nnz-1-distance;
+  }
+
+  // Gaps in either part of the row are allowed.
+  int lo = start+1, hi = nnz;
+  while (lo < hi) {
+    int mid = lo + (hi-lo)/2;
+    if (cols[mid] == dof) return mid;
+    if (cols[mid] < dof) {
+      lo = mid+1;
+    } else {
+      hi = mid;
+    }
+  }
+  return -1;
+}
+
+
 // dot-product, first vector is sparse
 static inline
 mjtNum mju_dotSparse(const mjtNum* vec1, const mjtNum* vec2, int nnz1, const int* ind1) {

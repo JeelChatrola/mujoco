@@ -1474,6 +1474,40 @@ TEST_F(ValidateReferencesTest, Tuples) {
   model->tuple_objid[0] = 1;
 }
 
+TEST_F(ValidateReferencesTest, SparseBodySubsets) {
+  // A root with many siblings under it and another independent tree.
+  // Keep the child row sorted and in bounds while breaking containment.
+  MjModelPtr m = LoadModelFromString(R"(
+  <mujoco>
+    <default><geom size=".1"/></default>
+    <worldbody>
+      <body><joint/><geom/>
+        <replicate count="64" offset="1 0 0">
+          <body><joint/><geom/></body>
+        </replicate>
+      </body>
+      <body><joint/><geom/></body>
+    </worldbody>
+  </mujoco>)");
+  ASSERT_THAT(m.get(), NotNull());
+  ASSERT_THAT(mj_validateReferences(m.get()), IsNull());
+  ASSERT_EQ(m->B_rownnz[1], 65);
+  ASSERT_EQ(m->B_rownnz[65], 2);
+  int& last = m->B_colind[m->B_rowadr[65] + 1];
+  ASSERT_EQ(last, 64);
+  last = 65;
+  EXPECT_THAT(mj_validateReferences(m.get()), HasSubstr("B_colind"));
+  last = 64;
+  ASSERT_THAT(mj_validateReferences(m.get()), IsNull());
+
+  // Even the world row must be strictly increasing.
+  int& world = m->B_colind[m->B_rowadr[0] + 1];
+  world = 0;
+  EXPECT_THAT(mj_validateReferences(m.get()), HasSubstr("B_colind"));
+  world = 1;
+  EXPECT_THAT(mj_validateReferences(m.get()), IsNull());
+}
+
 TEST_F(ValidateReferencesTest, SparseMatrices) {
   static const char xml[] = R"(
   <mujoco>
