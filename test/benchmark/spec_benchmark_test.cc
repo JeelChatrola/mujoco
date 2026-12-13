@@ -118,5 +118,36 @@ void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_SpecAddNamedGeoms(benchmark::State& state) {
 }
 BENCHMARK(BM_SpecAddNamedGeoms)->Arg(1000)->Arg(8000);
 
+// Enumerate sites across the whole tree after compilation.
+void ABSL_ATTRIBUTE_NO_TAIL_CALL BM_SpecIterateSites(benchmark::State& state) {
+  MujocoErrorTestGuard guard;
+  int n = state.range(0);
+  mjSpec* spec = mj_makeSpec();
+  mjsBody* world = mjs_findBody(spec, "world");
+  for (int i = 0; i < n; ++i) {
+    mjs_addSite(mjs_addBody(world, nullptr), nullptr);
+  }
+  MjModelPtr model(mj_compile(spec, nullptr));
+  if (!model) {
+    state.SkipWithError(mjs_getError(spec));
+    mj_deleteSpec(spec);
+    return;
+  }
+  for (auto s : state) {
+    int count = 0;
+    for (mjsElement* e = mjs_firstElement(spec, mjOBJ_SITE); e;
+         e = mjs_nextElement(spec, e)) {
+      ++count;
+    }
+    if (count != n) {
+      state.SkipWithError("Unexpected site count");
+      break;
+    }
+  }
+  mj_deleteSpec(spec);
+  state.SetItemsProcessed(state.iterations() * n);
+}
+BENCHMARK(BM_SpecIterateSites)->Arg(16)->Arg(256)->Arg(2048);
+
 }  // namespace
 }  // namespace mujoco

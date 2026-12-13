@@ -2996,6 +2996,16 @@ mjsElement* mjCBody::NextChild(const mjsElement* child, mjtObj type, bool recurs
     throw mjCError(this, "child element is not of requested type");
   }
 
+  // The model lists follow the same depth-first order as a recursive walk from world.
+  // Check the id against the list since edits can invalidate it.
+  if (recursive && child && child != spec.element && type >= mjOBJ_BODY && type <= mjOBJ_LIGHT &&
+      this == model->GetWorld() && !model->IsAttached()) {
+    int id = static_cast<const mjCBase*>(child)->id;
+    if (id >= 0 && model->GetObject(type, id) == child) {
+      return model->GetObject(type, id + 1);
+    }
+  }
+
   mjsElement* candidate = nullptr;
   bool        found     = child == nullptr;
   switch (type) {
