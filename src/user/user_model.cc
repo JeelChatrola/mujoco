@@ -1111,15 +1111,15 @@ void mjCModel::CopyFromSpec() {
 }
 
 
-// Compute sparse matrix sizes. Retain the tendon row widths for actuator moment allocation.
-std::vector<int> mjCModel::ComputeSparseSizes() {
-  std::vector<int> tendon_rownnz(tendons_.size(), 0);
+// Compute sparse matrix sizes and count the actuator moment entries on tendons.
+mjtSize mjCModel::ComputeSparseSizes() {
+  mjtSize tendon_moments = 0;
 
   // no dofs, quick return
   if (nv == 0) {
     nM = nD = nB = nC = 0;
     nJten             = 0;
-    return tendon_rownnz;
+    return 0;
   }
 
   // 0. allocate local index vectors
@@ -1211,16 +1211,22 @@ std::vector<int> mjCModel::ComputeSparseSizes() {
   }
 
   // tendon-armature-based demotion, including the armature of actuators on the tendon
-  std::vector<bool> tendon_has_armature(tendons_.size(), false);
+  struct TendonInfo {
+    int actuators = 0;
+    bool armature = false;
+  };
+  std::vector<TendonInfo> info(tendons_.size());
   for (const auto* actuator : actuators_) {
-    if (actuator->trntype == mjTRN_TENDON && actuator->armature != 0) {
-      tendon_has_armature[actuator->trnid[0]] = true;
+    if (actuator->trntype == mjTRN_TENDON) {
+      TendonInfo& tendon = info[actuator->trnid[0]];
+      ++tendon.actuators;
+      tendon.armature |= actuator->armature != 0;
     }
   }
   for (std::size_t t = 0; t < tendons_.size(); t++) {
     const auto* tendon = tendons_[t];
-    if (tendon->armature > 0) { tendon_has_armature[t] = true; }
-    if (tendon_has_armature[t]) {
+    if (tendon->armature > 0) { info[t].armature = true; }
+    if (info[t].armature) {
       for (const auto* wrap : tendon->path) {
         int bodyId = GetBodyIdFromWrap(wrap);
         if (bodyId != -1) { body_simple_pre[bodyId] = 0; }
@@ -1311,12 +1317,12 @@ std::vector<int> mjCModel::ComputeSparseSizes() {
           }
         }
       }
-      tendon_rownnz[t] = nnz;
+      tendon_moments += static_cast<mjtSize>(info[t].actuators) * nnz;
       nJten += nnz;
 
       // warn if tendon armature spans multiple kinematic branches or trees (cross-branch inertia
       // coupling is not represented in the sparse mass matrix)
-      if (tendon_has_armature[t] && nnz > 1) {
+      if (info[t].armature && nnz > 1) {
         int on_chain = 0;
         for (int d = max_dof; d >= 0 && on_chain < nnz; d = dof_parentid_pre[d]) {
           on_chain += dof_seen[d] == t;
@@ -1333,7 +1339,7 @@ std::vector<int> mjCModel::ComputeSparseSizes() {
       }
     }
   }
-  return tendon_rownnz;
+  return tendon_moments;
 }
 
 
@@ -3251,12 +3257,12 @@ void mjCModel::CopyPlugins(mjModel* m) {
 }
 
 
-// Use the same row widths for the tendon Jacobian and each actuator on the tendon.
-int mjCModel::CountNJmom(const mjModel* m, const std::vector<int>& tendon_rownnz) {
+// Add the moment entries for non-tendon transmissions.
+mjtSize mjCModel::CountNJmom(const mjModel* m, mjtSize tendon_moments) {
   int nactuator = m->nactuator;
   int nv        = m->nv;
 
-  int count = 0;
+  mjtSize count = tendon_moments;
   for (int i = 0; i < nactuator; i++) {
     // extract info
     int id = m->actuator_trnid[2 * i];
@@ -3291,7 +3297,7 @@ int mjCModel::CountNJmom(const mjModel* m, const std::vector<int>& tendon_rownnz
       } break;
 
       case mjTRN_TENDON:
-        count += tendon_rownnz[id];
+        // Already counted in ComputeSparseSizes.
         break;
 
       case mjTRN_SITE: {
@@ -6831,8 +6837,8 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   SetSizes();
   SaveDofOffsets(/*computesize=*/false);  // Populate jnt->dofadr_
 
-  // compute sparse matrix sizes
-  const std::vector<int> tendon_rownnz = ComputeSparseSizes();
+  // Keep only a scalar across engine calls, whose errors can longjmp out of TryCompile.
+  const mjtSize tendon_moments = ComputeSparseSizes();
 
   // set nmocap and body.mocapid
   for (mjCBody* body : bodies_) {
@@ -6893,7 +6899,7 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   FinalizeSimple(m);
 
   // compute non-zeros in actuator_moment
-  m->nJmom = nJmom = CountNJmom(m, tendon_rownnz);
+  m->nJmom = nJmom = CountNJmom(m, tendon_moments);
 
   // mean inertia (deprecated)
   if (mjuu_defined(stat.meaninertia)) {
