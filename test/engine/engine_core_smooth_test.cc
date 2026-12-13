@@ -4415,6 +4415,45 @@ TEST_F(CoreSmoothTest, SO3MixedModelLayout) {
   EXPECT_EQ(model2->actuator_trntype[orient], mjTRN_SO3);
 }
 
+TEST_F(CoreSmoothTest, SO3SiteMomentsUseChildAxesAndSkipSharedRotation) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <default><geom size=".1" contype="0" conaffinity="0"/></default>
+    <worldbody>
+      <body>
+        <joint axis="0 0 1"/>
+        <geom/>
+        <body>
+          <joint axis="0 1 0"/>
+          <geom/>
+          <site name="a" quat="1 1 1 1"/>
+        </body>
+        <body>
+          <joint axis="1 0 0"/>
+          <geom/>
+          <site name="b"/>
+        </body>
+      </body>
+    </worldbody>
+    <actuator>
+      <orientation site="a" refsite="b" kp="1"/>
+      <orientation site="b" refsite="a" kp="1"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // Site a maps its axes to world y, z, x. Site b uses the world axes.
+  // Both world z rows are empty because the parent hinge rotates both sites.
+  ASSERT_THAT(absl::Span<const int>(d->moment_rownnz, 6), ElementsAre(1, 0, 1, 1, 1, 0));
+  EXPECT_THAT(absl::Span<const int>(d->moment_rowadr, 6), ElementsAre(0, 1, 1, 2, 3, 4));
+  EXPECT_THAT(absl::Span<const int>(d->moment_colind, 4), ElementsAre(1, 2, 2, 1));
+  EXPECT_THAT(absl::Span<const mjtNum>(d->actuator_moment, 4), ElementsAre(1, -1, 1, -1));
+}
+
 // A mixed-axis orientation target beyond the pi shell is a true equilibrium:
 // zero force when the body is at the commanded orientation, convergence to it
 // from the initial state.
