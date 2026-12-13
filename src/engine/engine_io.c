@@ -3118,21 +3118,24 @@ const char* mj_validateReferences(const mjModel* m) {
       }
     } else {
       int np = m->body_parentid[i];
-      int c = 0, cp = 0;
-      while (c < m->B_rownnz[i] && cp < m->B_rownnz[np]) {
-        int col = m->B_colind[m->B_rowadr[i]+c];
-        int colp = m->B_colind[m->B_rowadr[np]+cp];
-        if (col == colp) {
-          c++;
-          cp++;
-        } else if (col > colp) {
-          cp++;
-        } else {
-          break;
-        }
-      }
-      if (c < m->B_rownnz[i]) {
+      int nc = m->B_rownnz[i], npcol = m->B_rownnz[np];
+      if (nc > npcol) {
         return "Invalid model: B_colind out of bounds.";
+      }
+
+      // validateSparse already checked bounds and strict order. A full row
+      // contains every column, so every child is a subset of it.
+      if (nc && npcol < m->nv) {
+        const int* child = m->B_colind + m->B_rowadr[i];
+        const int* parent = m->B_colind + m->B_rowadr[np];
+        int cp = 0;
+        for (int c=0; c < nc; c++) {
+          cp = mji_findDof(parent, npcol, cp, child[c]);
+          if (cp < 0) {
+            return "Invalid model: B_colind out of bounds.";
+          }
+          cp++;
+        }
       }
 
       mjtSize ndof = 0;

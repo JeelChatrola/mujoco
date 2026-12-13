@@ -58,6 +58,25 @@ inline void PermuteMat(mjtNum* res, const mjtNum* mat, int nr, int nc,
 using ::testing::ElementsAre;
 using EngineUtilSparseTest = MujocoTest;
 
+TEST_F(EngineUtilSparseTest, FindDof) {
+  // Check all start positions, gaps in the ancestors and a contiguous subtree.
+  constexpr int cols[] = {1, 2, 5, 8, 12, 17, 18, 19, 20};
+  constexpr int nnz = sizeof(cols) / sizeof(cols[0]);
+  for (int start = 0; start <= nnz; ++start) {
+    for (int dof = 0; dof <= 21; ++dof) {
+      int expected = -1;
+      for (int i = start; i < nnz; ++i) {
+        if (cols[i] == dof) {
+          expected = i;
+          break;
+        }
+      }
+      EXPECT_EQ(mji_findDof(cols, nnz, start, dof), expected);
+    }
+  }
+  EXPECT_EQ(mji_findDof(nullptr, 0, 0, 0), -1);
+}
+
 TEST_F(EngineUtilSparseTest, MjuDot) {
   mjtNum a[] = {2, 3, 4, 5, 6, 7, 8};
   mjtNum b[] = {8, 1, 7, 1, 1, 6, 1, 1, 1, 5, 1, 1, 1, 4, 1, 1, 3, 1, 2};
