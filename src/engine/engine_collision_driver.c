@@ -1004,6 +1004,7 @@ void mj_collision(const mjModel* m, mjData* d) {
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < nbody;
 
   // reset the size of the contact array and invalidate efc arrays
+  int prev_ncon = d->ncon;
   d->ncon = 0;
   resetArena(d);
   mj_clearEfc(d);
@@ -1023,9 +1024,21 @@ void mj_collision(const mjModel* m, mjData* d) {
 
   // broadphase collision detector
   TM_START;
-  int nmaxpairs = (nbodyflex*(nbodyflex - 1))/2;
-  mjPacked32* broadphasepair = mjSTACKALLOC(d, nmaxpairs, mjPacked32);
-  int nbfpair = mj_broadphase(m, d, broadphasepair, nmaxpairs);
+  // Estimate the overlap count from the previous contacts, with room for
+  // eight candidates per bodyflex on the first step or in sparse scenes.
+  size_t n = nbodyflex;
+  size_t estimate = mjMAX(8*n, (size_t)prev_ncon);
+  int capacity = (int)mjMIN(n*(n-1)/2, estimate);
+  mjPacked32* broadphasepair = mjSTACKALLOC(d, capacity, mjPacked32);
+  int nbfpair = mj_broadphase(m, d, broadphasepair, capacity);
+  if (nbfpair > capacity) {
+    // The first pass counted all candidates, including unfiltered SAP overlaps.
+    mj_freeStack(d);
+    mj_markStack(d);
+    capacity = nbfpair;
+    broadphasepair = mjSTACKALLOC(d, capacity, mjPacked32);
+    nbfpair = mj_broadphase(m, d, broadphasepair, capacity);
+  }
   unsigned int last_signature = -1;
   TM_END(mjTIMER_COL_BROAD);
 
@@ -2337,13 +2350,11 @@ static void addPair(const mjModel* m, int bf1, int bf2,
     return;
   }
 
-  // add pair if there is room in buffer
-  if ((*npair) < maxpair) {
-    int n = (*npair)++;
+  // Keep counting after filling the buffer so the caller can resize it.
+  int n = (*npair)++;
+  if (n < maxpair) {
     pair[n].hi = (bf1 < bf2) ? bf1 : bf2;
     pair[n].lo = (bf1 < bf2) ? bf2 : bf1;
-  } else {
-    mjERROR("broadphase buffer full");
   }
 }
 
@@ -2533,13 +2544,13 @@ static inline void sapSwapRemove(float* act_xmax, mjtNum* act_ymin, mjtNum* act_
 // return number of pairs that can collide, using sweep-and-prune along
 // specified x axis (0, 1 or 2). If active is non-NULL, pairs where neither
 // entry is active are skipped. When ordered is non-zero (with active == NULL),
-// hits for each box are emitted in sweep insertion order. If more than maxpair
-// overlaps exist, only the first maxpair are written to pair[] and maxpair + 1
-// is returned.
+// hits for each box are emitted in sweep insertion order. Write at most maxpair
+// overlaps and return the total count. Ordered flex self-collision stops at the
+// first overflow and returns maxpair + 1.
 static int mj_SAP(mjData* d, const mjtNum* aamm, const mjtByte* active, int n, int axis_x,
                   int ordered, mjPacked32* pair, int maxpair) {
   // check inputs
-  if (n < 0 || n >= 0x10000 || axis_x < 0 || axis_x > 2 || maxpair < 1) {
+  if (n < 0 || n >= 0x10000 || axis_x < 0 || axis_x > 2 || maxpair < 0) {
     return -1;
   }
   if (n < 2) {
@@ -2647,15 +2658,14 @@ static int mj_SAP(mjData* d, const mjtNum* aamm, const mjtByte* active, int n, i
         if (passive2 && (raw & 0x10000u)) {
           continue;
         }
-        if (npair >= maxpair) {
-          if (keep_order) {
-            sapFinishOrdered(pair, npair0, npair, id2);
-          }
+        if (npair < maxpair) {
+          pair[npair].hi = keep_order ? (uint16_t)(raw >> 16) : (uint16_t)(raw & 0xFFFFu);
+          pair[npair].lo = keep_order ? (uint16_t)(raw & 0xFFFFu) : (uint16_t)id2;
+        } else if (keep_order) {
+          sapFinishOrdered(pair, npair0, npair, id2);
           mj_freeStack(d);
           return maxpair + 1;
         }
-        pair[npair].hi = keep_order ? (uint16_t)(raw >> 16) : (uint16_t)(raw & 0xFFFFu);
-        pair[npair].lo = keep_order ? (uint16_t)(raw & 0xFFFFu) : (uint16_t)id2;
         npair++;
       }
       j += 4;
@@ -2675,15 +2685,14 @@ static int mj_SAP(mjData* d, const mjtNum* aamm, const mjtByte* active, int n, i
             y2_min > act_ymax[j] ||
             act_zmin[j] > z2_max ||
             z2_min > act_zmax[j])) {
-        if (npair >= maxpair) {
-          if (keep_order) {
-            sapFinishOrdered(pair, npair0, npair, id2);
-          }
+        if (npair < maxpair) {
+          pair[npair].hi = keep_order ? (uint16_t)(raw >> 16) : (uint16_t)(raw & 0xFFFFu);
+          pair[npair].lo = keep_order ? (uint16_t)(raw & 0xFFFFu) : (uint16_t)id2;
+        } else if (keep_order) {
+          sapFinishOrdered(pair, npair0, npair, id2);
           mj_freeStack(d);
           return maxpair + 1;
         }
-        pair[npair].hi = keep_order ? (uint16_t)(raw >> 16) : (uint16_t)(raw & 0xFFFFu);
-        pair[npair].lo = keep_order ? (uint16_t)(raw & 0xFFFFu) : (uint16_t)id2;
         npair++;
       }
       j++;
@@ -2708,14 +2717,14 @@ static int mj_SAP(mjData* d, const mjtNum* aamm, const mjtByte* active, int n, i
 }
 
 
-// run sweep-and-prune, erroring on invalid inputs and clamping with a warning on pair overflow
+// run sweep-and-prune, clamping only the ordered flex self-collision path on overflow
 static int runSAP(mjData* d, const mjtNum* aamm, const mjtByte* active, int n, int axis,
                   int ordered, mjPacked32* pair, int maxpair) {
   int npair = mj_SAP(d, aamm, active, n, axis, ordered, pair, maxpair);
   if (npair < 0) {
     mjERROR("SAP failed");
   }
-  if (npair > maxpair) {
+  if (ordered && npair > maxpair) {
     mj_warning(d, mjWARN_CONTACTFULL, maxpair);
     npair = maxpair;
   }
@@ -3139,11 +3148,16 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
                        aamm + 5*ncollide + i, bfid[i], &sap_frame);
       }
 
-      // call SAP (pass active mask only when passive entries exist)
-      int maxsappair = ncollide*(ncollide-1)/2;
-      mjPacked32* sappair = mjSTACKALLOC(d, maxsappair, mjPacked32);
+      // Write overlaps into the unused suffix, then filter and compact in place.
+      // Each input produces at most one output, so writes cannot overtake reads.
+      int offset = mjMIN(npair, maxpair);
+      mjPacked32* sappair = bfpair + offset;
       const mjtByte* sap_active = (nactive < ncollide) ? active : NULL;
-      int nsappair = runSAP(d, aamm, sap_active, ncollide, sap_axis, 0, sappair, maxsappair);
+      int nsappair = runSAP(d, aamm, sap_active, ncollide, sap_axis, 0, sappair, maxpair-offset);
+      if (npair + nsappair > maxpair) {
+        mj_freeStack(d);
+        return npair + nsappair;
+      }
 
       // filter SAP pairs, convert to bodyflex pairs
       for (int i=0; i < nsappair; i++) {
@@ -3168,6 +3182,12 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
         addPair(m, bf1, bf2, &npair, bfpair, maxpair);
       }
     }
+  }
+
+  // Always-colliding bodies may have filled the buffer even without SAP.
+  if (npair > maxpair) {
+    mj_freeStack(d);
+    return npair;
   }
 
   // sort bodyflex pairs by signature
@@ -3890,7 +3910,7 @@ static void mj_collideFlexSAPPairs(const mjModel* m, mjData* d, mjcPairArena* ar
   int axis = (bvh[3] > bvh[4] && bvh[3] > bvh[5]) ? 0 : (bvh[4] > bvh[5] ? 1 : 2);
 
   // call SAP; hard limit on number of pairs to avoid out-of-memory
-  int maxsappair = mjMIN(nactive*(nactive-1)/2, 1000000);
+  int maxsappair = (int)mjMIN((size_t)nactive*(nactive-1)/2, 1000000);
   mjPacked32* sappair = mjSTACKALLOC(d, maxsappair, mjPacked32);
   int nsappair = runSAP(d, aamm, NULL, nactive, axis, 1, sappair, maxsappair);
 

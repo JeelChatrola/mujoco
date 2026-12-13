@@ -2893,6 +2893,86 @@ TEST_F(MjCollisionTest, BroadphaseSleepMatchesUnfiltered) {
   }
 }
 
+TEST_F(MjCollisionTest, BroadphaseSparseStack) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <replicate count="512" offset="0.1 0 0">
+        <body><freejoint/><geom size=".01"/></body>
+      </replicate>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  d->maxuse_stack = 0;
+  mj_collision(m.get(), d.get());
+  EXPECT_EQ(d->ncon, 0);
+  // All broadphase scratch together should fit in less than one all-pairs buffer.
+  EXPECT_LT(d->maxuse_stack, 512 * 511 / 2 * sizeof(uint32_t));
+}
+
+TEST_F(MjCollisionTest, BroadphaseDenseResize) {
+  // Both the plane pairs and the SAP overlaps must survive a retry in signature order.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <size memory="16M"/>
+    <worldbody>
+      <geom type="plane" size="1 1 .01"/>
+      <replicate count="48" offset=".001 0 0">
+        <body pos="0 0 .05"><freejoint/><geom size=".1"/></body>
+      </replicate>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  mj_collision(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 49 * 48 / 2);
+  int k = 0;
+  for (int i = 0; i < 49; ++i) {
+    for (int j = i + 1; j < 49; ++j, ++k) {
+      EXPECT_EQ(d->contact[k].geom[0], i);
+      EXPECT_EQ(d->contact[k].geom[1], j);
+    }
+  }
+  EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+}
+
+TEST_F(MjCollisionTest, BroadphasePlanePairsFillBuffer) {
+  // Always-colliding planes alone exhaust the initial buffer before the sweep.
+  constexpr char xml[] = R"(
+  <mujoco>
+    <size memory="16M"/>
+    <worldbody>
+      <replicate count="24">
+        <body><geom type="plane" size="1 1 .01"/></body>
+      </replicate>
+      <replicate count="32" offset=".1 0 0">
+        <body pos="0 0 .01"><freejoint/><geom size=".02"/></body>
+      </replicate>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  mj_collision(m.get(), d.get());
+  EXPECT_EQ(d->ncon, 24 * 32);
+  EXPECT_EQ(d->warning[mjWARN_CONTACTFULL].number, 0);
+}
+
 TEST_F(MjCollisionTest, BroadphaseSAPMatchesBruteForce) {
   std::string xml = R"(
   <mujoco>
