@@ -182,6 +182,30 @@ TEST_F(MujocoTest, TreeTraversal) {
   EXPECT_EQ(mjs_getId(site3), 2);
   EXPECT_EQ(mjs_getId(site4), 3);
   EXPECT_EQ(mjs_getId(site5), 4);
+
+  // Compiled iteration must respect the requested subtree.
+  EXPECT_EQ(mjs_nextElement(spec, world->element), b1);
+  EXPECT_EQ(mjs_nextElement(spec, b1), b2);
+  EXPECT_EQ(mjs_nextElement(spec, b2), b3);
+  EXPECT_EQ(mjs_nextElement(spec, b3), nullptr);
+  EXPECT_EQ(mjs_nextChild(world, world->element, true), nullptr);
+  EXPECT_EQ(mjs_nextChild(world, b1, false), b3);
+  EXPECT_EQ(mjs_nextChild(world, site4, true), site5);
+  EXPECT_EQ(mjs_nextChild(body1, site4, true), nullptr);
+  EXPECT_EQ(mjs_nextElement(spec, site5), nullptr);
+
+  // A site in a copy has the same id but is not a child of this world.
+  mjSpec* copy = mj_copySpec(spec);
+  mjsElement* other = mjs_firstElement(copy, mjOBJ_SITE);
+  EXPECT_EQ(mjs_getId(other), mjs_getId(site1));
+  EXPECT_EQ(mjs_nextElement(spec, other), nullptr);
+  mj_deleteSpec(copy);
+
+  // An edit before the last site invalidates the compiled indices.
+  mjsElement* added = mjs_addSite(body2, nullptr)->element;
+  EXPECT_EQ(mjs_nextElement(spec, site4), added);
+  EXPECT_EQ(mjs_nextElement(spec, added), site5);
+  EXPECT_EQ(mjs_nextElement(spec, site5), nullptr);
   mj_deleteModel(model);
   mj_deleteSpec(spec);
 }
