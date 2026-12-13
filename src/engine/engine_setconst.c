@@ -604,17 +604,20 @@ static void setFixed(mjModel* m, mjData* d) {
   }
 
   // compute tendon_treeid, tendon_treenum
-  int* tree_marker = mjSTACKALLOC(d, m->ntree, int);  // 1 if tree has been visited, 0 otherwise
-  for (int i = 0; i < m->ntendon; i++) {
+  // Stamp each tree with i+1 here and -i-1 in the sleep pass below.
+  int* tree_marker = m->ntendon ? mjSTACKALLOC(d, m->ntree, int) : NULL;
+  if (tree_marker) {
     mju_zeroInt(tree_marker, m->ntree);
+  }
+  for (int i = 0; i < m->ntendon; i++) {
     m->tendon_treenum[i] = 0;
     m->tendon_treeid[2*i] = -1;
     m->tendon_treeid[2*i+1] = -1;
 
     for (int j = m->tendon_adr[i]; j < m->tendon_adr[i] + m->tendon_num[i]; j++) {
       int wrap_treeid = wrapBodyTreeId(m, j);
-      if (wrap_treeid != -1 && !tree_marker[wrap_treeid]) {
-        tree_marker[wrap_treeid] = 1;
+      if (wrap_treeid != -1 && tree_marker[wrap_treeid] != i+1) {
+        tree_marker[wrap_treeid] = i+1;
         if (m->tendon_treenum[i] == 0) {
           m->tendon_treeid[2*i] = wrap_treeid;
         } else if (m->tendon_treenum[i] == 1) {
@@ -692,13 +695,12 @@ static void setFixed(mjModel* m, mjData* d) {
     }
 
     // tendon spans two trees with stiffness or damping or more than two trees: wake all trees
-    mju_zeroInt(tree_marker, m->ntree);
     for (int j = m->tendon_adr[i]; j < m->tendon_adr[i] + m->tendon_num[i]; j++) {
       int treeid = wrapBodyTreeId(m, j);
 
       // if the tree is not yet marked, mark it and wake it up
-      if (treeid != -1 && !tree_marker[treeid]) {
-        tree_marker[treeid] = 1;
+      if (treeid != -1 && tree_marker[treeid] != -i-1) {
+        tree_marker[treeid] = -i-1;
         int policy = m->tree_sleep_policy[treeid];
 
         // mark tree as never sleeping
@@ -769,8 +771,14 @@ static void setFixed(mjModel* m, mjData* d) {
 }
 
 
+static inline int compareColumn(const int* a, const int* b, void* context) {
+  return *a - *b;
+}
+mjSORT(sortColumns, int, compareColumn);
+
+
 // compute tendon Jacobian sparsity
-static void makeTendonSparse(mjModel* m) {
+static void makeTendonSparse(mjModel* m, mjData* d) {
   int ntendon = m->ntendon;
   int* rownnz = m->ten_J_rownnz;
   int* rowadr = m->ten_J_rowadr;
@@ -780,9 +788,21 @@ static void makeTendonSparse(mjModel* m) {
     return;
   }
 
-  // clear
-  mju_zeroInt(rownnz, ntendon);
-  mju_zeroInt(rowadr, ntendon);
+  // Mark paths once per spatial tendon. Fall back to a direct search for short
+  // rows and when the caller has no stack room for the optional buffers.
+  int capacity = mjMIN(m->nv, m->nJten);
+  int* seen = NULL;
+  int* buf = NULL;
+  if (capacity > 16 && !d->threadlock) {
+    size_t size = (size_t)m->nbody + capacity;
+    if (mj_stackBytesAvailable(d) >= mj_stackFrameBytes() +
+                                     mj_stackBytes(size*sizeof(int), _Alignof(int))) {
+      mj_markStack(d);
+      seen = mjSTACKALLOC(d, size, int);
+      buf = seen + m->nbody;
+      mju_fillInt(seen, -1, m->nbody);
+    }
+  }
 
   // compute rownnz, rowadr, and colind for each tendon
   for (int i = 0; i < ntendon; i++) {
@@ -816,51 +836,50 @@ static void makeTendonSparse(mjModel* m) {
       for (int j = 0; j < num; j++) {
         int bodyid = mj_wrapBodyId(m, adr + j);
 
-        // walk up the body tree to lca, collecting used dofs
-        if (bodyid > lca) {
-          int bid = bodyid;
-          while (bid > lca) {
-            int bdofadr = m->body_dofadr[bid];
-            int bdofnum = m->body_dofnum[bid];
-            for (int k = 0; k < bdofnum; k++) {
-              int dof = bdofadr + k;
-
-              // check if dof already in colind
-              int found = 0;
-              for (int l = 0; l < nnz; l++) {
-                if (colind[rowadr[i] + l] == dof) {
-                  found = 1;
-                  break;
-                }
-              }
-
-              // append new dof
-              if (!found) {
-                colind[rowadr[i] + nnz] = dof;
-                nnz++;
+        // A visited body and all its ancestors up to the LCA are already represented.
+        while (bodyid > lca) {
+          if (seen) {
+            if (seen[bodyid] == i) {
+              break;
+            }
+            seen[bodyid] = i;
+          }
+          int first = m->body_dofadr[bodyid];
+          int count = m->body_dofnum[bodyid];
+          if (!seen && count) {
+            int found = 0;
+            for (int k=0; k < nnz; k++) {
+              if (colind[rowadr[i] + k] == first) {
+                found = 1;
+                break;
               }
             }
-            bid = m->body_parentid[bid];
+            if (found) {
+              break;
+            }
           }
+          for (int k=0; k < count; k++) {
+            colind[rowadr[i] + nnz++] = first + k;
+          }
+          bodyid = m->body_parentid[bodyid];
         }
       }
       rownnz[i] = nnz;
     }
 
-    // sort colind for this tendon
+    // Sort each independent row. Insertion sort is linear for already ordered columns.
     int nnz = rownnz[i];
-    for (int j = 0; j < nnz - 1; j++) {
-      for (int k = j + 1; k < nnz; k++) {
-        // swap out-of-order entries
-        if (colind[rowadr[i] + k] < colind[rowadr[i] + j]) {
-          int tmp = colind[rowadr[i] + j];
-          colind[rowadr[i] + j] = colind[rowadr[i] + k];
-          colind[rowadr[i] + k] = tmp;
-        }
-      }
+    if (nnz > 16 && buf) {
+      sortColumns(colind + rowadr[i], buf, nnz, NULL);
+    } else if (nnz > 1) {
+      mju_insertionSortInt(colind + rowadr[i], nnz);
     }
   }
+  if (seen) {
+    mj_freeStack(d);
+  }
 }
+
 
 // compute flex sparsity: flexedge_J_{rowadr,rownnz,colind}
 static void makeFlexSparse(mjModel* m, mjData* d) {
@@ -1771,7 +1790,7 @@ void mj_setConstGroups(mjModel* m, mjData* d, int groups) {
     setFixed(m, d);
 
     // set Jacobian sparsity of tendons and flexes
-    makeTendonSparse(m);
+    makeTendonSparse(m, d);
     makeFlexSparse(m, d);
   }
 

@@ -604,6 +604,47 @@ TEST_F(SetConstTest, SleepyTendonZeroStiffness) {
   EXPECT_EQ(model->tree_sleep_policy[1], mjSLEEP_AUTO_ALLOWED);
 }
 
+TEST_F(SetConstTest, ReorderedTendonColumns) {
+  constexpr int n = 67;
+  string bodies, fixed, spatial;
+  for (int i = 0; i < n; ++i) {
+    string id = std::to_string(i);
+    bodies += "<body pos='" + std::to_string(i+1) + " 0 0'>"
+              "<joint name='j" + id + "'/><geom size='.1'/>"
+              "<body><site name='s" + id + "'/></body></body>";
+    string reverse = std::to_string(n-1-i);
+    fixed += "<joint joint='j" + reverse + "' coef='1'/>";
+    spatial += "<site site='s" + std::to_string((23*i) % n) + "'/>";
+  }
+  string prefix = "<mujoco><worldbody>" + bodies + "</worldbody><tendon><fixed>" + fixed;
+  string suffix = "</fixed><spatial>" + spatial + spatial +
+                  "</spatial><spatial><site site='s1'/><site site='s0'/></spatial>"
+                  "</tendon></mujoco>";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(prefix + suffix, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  ASSERT_EQ(m->nJten, 2*n+2);
+  for (int k = 0; k < 2; ++k) {
+    mj_setConst(m.get(), d.get());
+    EXPECT_EQ(d->pstack, 0);
+    EXPECT_THAT(std::vector<int>(m->ten_J_rownnz, m->ten_J_rownnz+3), ElementsAre(n, n, 2));
+    EXPECT_THAT(std::vector<int>(m->tendon_treenum, m->tendon_treenum+3), ElementsAre(n, n, 2));
+    EXPECT_EQ(m->tendon_treeid[4], 1);
+    EXPECT_EQ(m->tendon_treeid[5], 0);
+    for (int i = 0; i < 2*n+2; ++i) {
+      EXPECT_EQ(m->ten_J_colind[i], i % n);
+    }
+  }
+
+  // A repeated joint must still be reported at the original position in the path.
+  MjModelPtr repeated = LoadModelFromString(
+      prefix + "<joint joint='j1' coef='1'/>" + suffix, error, sizeof(error));
+  EXPECT_THAT(repeated.get(), IsNull());
+  EXPECT_THAT(error, HasSubstr("joint 67 is repeated"));
+}
+
+
 TEST_F(SetConstTest, TendonTreeId) {
   constexpr char xml[] = R"(
   <mujoco>
