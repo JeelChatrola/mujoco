@@ -1,4 +1,4 @@
-// Whole-step CPU timing and binary trajectory comparison for replicated site actuators.
+// Whole-step CPU timing and binary trajectory comparison for deterministic CPU simulation.
 // Run one model per process. The driver uses no private MuJoCo functions.
 #include <mujoco/mujoco.h>
 
@@ -30,7 +30,18 @@ static void Write(const T* ptr, size_t n) {
 static void Trace(const mjModel* m, mjData* d, std::vector<mjtNum>& state) {
   mj_getState(m, d, state.data(), mjSTATE_INTEGRATION);
   Write(state.data(), state.size());
+  for (int i = 0; i < m->nsensordata; ++i) {
+    if (!std::isfinite(d->sensordata[i])) std::exit(3);
+  }
   Write(d->sensordata, m->nsensordata);
+  Write(&d->ncon, 1);
+  for (int i = 0; i < d->ncon; ++i) {
+    const mjContact& c = d->contact[i];
+    Write(c.geom, 2);
+    Write(&c.dist, 1);
+    Write(c.pos, 3);
+    Write(c.frame, 9);
+  }
   Write(d->qfrc_actuator, m->nv);
   Write(d->actuator_length, m->nout);
   Write(d->actuator_velocity, m->nout);
@@ -49,8 +60,9 @@ static void Trace(const mjModel* m, mjData* d, std::vector<mjtNum>& state) {
 }
 
 int main(int argc, char** argv) {
-  if (argc != 4) {
-    std::fprintf(stderr, "Usage: rollout MODEL.xml STEPS time|trace\n");
+  bool keyframe = argc == 5 && !std::strcmp(argv[4], "key0");
+  if (argc != 4 && !keyframe) {
+    std::fprintf(stderr, "Usage: rollout MODEL.xml STEPS time|trace [key0]\n");
     return 1;
   }
   const int steps = std::atoi(argv[2]);
@@ -64,9 +76,16 @@ int main(int argc, char** argv) {
   }
   mjData* d = mj_makeData(m);
   std::vector<mjtNum> state(mj_stateSize(m, mjSTATE_INTEGRATION));
+  if (keyframe && !m->nkey) {
+    std::fprintf(stderr, "%s has no keyframe\n", argv[1]);
+    mj_deleteData(d);
+    mj_deleteModel(m);
+    return 1;
+  }
+  if (keyframe) mj_resetDataKeyframe(m, d, 0);
   // The Crazyflie hover thrust and small, nonzero torque commands. Other
   // site-actuator models get the same deterministic range of control inputs.
-  for (int i = 0; i < m->nu; ++i) {
+  for (int i = 0; !keyframe && i < m->nu; ++i) {
     const char* name = mj_id2name(m, mjOBJ_ACTUATOR, i);
     d->ctrl[i] = name && !std::strncmp(name, "body_thrust", 11)
                      ? 0.26487 : 0.05 * std::sin(1.25 + i);
