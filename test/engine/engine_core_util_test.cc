@@ -900,6 +900,53 @@ TEST_F(AngMomMatTest, CompareAngMomMats) {
 using JacobianTest = MujocoTest;
 static const mjtNum max_abs_err = std::numeric_limits<float>::epsilon();
 
+// Two unit masses rotate about the first mass. A separate mass slides along y.
+TEST_F(JacobianTest, SubtreeMatricesWithWeldedBody) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <body>
+        <joint axis="0 0 1"/>
+        <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        <body pos="1 0 0">
+          <inertial pos="0 0 0" mass="1" diaginertia="1 1 1"/>
+        </body>
+      </body>
+      <body pos="0 0 2">
+        <joint type="slide" axis="0 1 0"/>
+        <inertial pos="0 0 0" mass="2" diaginertia="1 1 1"/>
+      </body>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m, NotNull()) << error;
+  ASSERT_EQ(m->nv, 2);
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+
+  // The world COM is at (.25, 0, 1). Both trees contribute.
+  mjtNum jac[6], mat[6];
+  mj_jacSubtreeCom(m.get(), d.get(), jac, 0);
+  mj_angmomMat(m.get(), d.get(), mat, 0);
+  EXPECT_THAT(jac, testing::ElementsAre(0, 0, .25, .5, 0, 0));
+  EXPECT_THAT(mat, testing::ElementsAre(1, -2, 0, 0, 2.75, -.5));
+
+  // The hinge subtree excludes the slider and has its own COM.
+  mj_jacSubtreeCom(m.get(), d.get(), jac, 1);
+  mj_angmomMat(m.get(), d.get(), mat, 1);
+  EXPECT_THAT(jac, testing::ElementsAre(0, 0, .5, 0, 0, 0));
+  EXPECT_THAT(mat, testing::ElementsAre(0, 0, 0, 0, 2.5, 0));
+
+  // The welded child inherits the hinge. Only its own inertia contributes about its COM.
+  mj_jacSubtreeCom(m.get(), d.get(), jac, 2);
+  mj_angmomMat(m.get(), d.get(), mat, 2);
+  EXPECT_THAT(jac, testing::ElementsAre(0, 0, 1, 0, 0, 0));
+  EXPECT_THAT(mat, testing::ElementsAre(0, 0, 0, 0, 1, 0));
+}
+
 static constexpr char kJacobianTestingModel[] = R"(
 <mujoco>
   <worldbody>

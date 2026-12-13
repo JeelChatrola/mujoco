@@ -352,11 +352,20 @@ void mj_jacBodyCom(const mjModel* m, const mjData* d, mjtNum* jacp, mjtNum* jacr
 }
 
 
+// compute the body COM offset for writeJacCol and return its last influencing dof
+static inline int bodyComJacStart(const mjModel* m, const mjData* d, int b, mjtNum offset[3]) {
+  int weld = m->body_weldid[b];
+  if (!m->body_dofnum[weld]) {
+    return -1;
+  }
+  mju_sub3(offset, d->xipos+3*b, d->subtree_com+3*m->body_rootid[b]);
+  return m->body_dofadr[weld] + m->body_dofnum[weld] - 1;
+}
+
+
 // compute subtree-com Jacobian
 void mj_jacSubtreeCom(const mjModel* m, mjData* d, mjtNum* jacp, int body) {
   int nv = m->nv;
-  mj_markStack(d);
-  mjtNum* jacp_b = mjSTACKALLOC(d, 3*nv, mjtNum);
 
   // clear output
   mju_zero(jacp, 3*nv);
@@ -368,15 +377,18 @@ void mj_jacSubtreeCom(const mjModel* m, mjData* d, mjtNum* jacp, int body) {
       break;
     }
 
-    // b is in the body subtree, add mass-weighted Jacobian into jacp
-    mj_jac(m, d, jacp_b, NULL, d->xipos+3*b, b);
-    mju_addToScl(jacp, jacp_b, m->body_mass[b], 3*nv);
+    // accumulate only the columns on this body's ancestor chain
+    mjtNum offset[3], col[3];
+    for (int j=bodyComJacStart(m, d, b, offset); j >= 0; j=m->dof_parentid[j]) {
+      writeJacCol(col, NULL, d->cdof+6*j, offset, 0, 1);
+      for (int i=0; i < 3; i++) {
+        jacp[i*nv+j] += col[i] * m->body_mass[b];
+      }
+    }
   }
 
   // normalize by subtree mass
   mju_scl(jacp, jacp, 1/m->body_subtreemass[body], 3*nv);
-
-  mj_freeStack(d);
 }
 
 
@@ -1690,13 +1702,6 @@ void mj_jacDotSparse(const mjModel* m, const mjData* d,
 // compute subtree angular momentum matrix
 void mj_angmomMat(const mjModel* m, mjData* d, mjtNum* mat, int body) {
   int nv = m->nv;
-  mj_markStack(d);
-
-  // stack allocations
-  mjtNum* jacp = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jacr = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* term1 = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* term2 = mjSTACKALLOC(d, 3*nv, mjtNum);
 
   // clear output
   mju_zero(mat, 3*nv);
@@ -1711,8 +1716,12 @@ void mj_angmomMat(const mjModel* m, mjData* d, mjtNum* mat, int body) {
       break;
     }
 
-    // linear and angular velocity Jacobian of the body COM (inertial frame)
-    mj_jacBodyCom(m, d, jacp, jacr, b);
+    // skip bodies without any influencing dofs
+    mjtNum offset[3];
+    int last = bodyComJacStart(m, d, b, offset);
+    if (last < 0) {
+      continue;
+    }
 
     // orientation of the COM (inertial) frame of b-th body
     mjtNum ximat[9];
@@ -1724,35 +1733,28 @@ void mj_angmomMat(const mjModel* m, mjData* d, mjtNum* mat, int body) {
     inertia[4] = m->body_inertia[3*b+1];  // inertia(2,2)
     inertia[8] = m->body_inertia[3*b+2];  // inertia(3,3)
 
-    // term1 = body angular momentum about self COM in world frame
-    mjtNum tmp1[9], tmp2[9];
-    mji_mulMatMat3(tmp1, ximat, inertia);          // tmp1  = ximat * inertia
-    mji_mulMatMatT3(tmp2, tmp1, ximat);            // tmp2  = ximat * inertia * ximat^T
-    mju_mulMatMat(term1, tmp2, jacr, 3, 3, nv);    // term1 = ximat * inertia * ximat^T * jacr
+    // inertia about the body COM in the world frame
+    mjtNum tmp[9], world_inertia[9];
+    mji_mulMatMat3(tmp, ximat, inertia);
+    mji_mulMatMatT3(world_inertia, tmp, ximat);
 
     // location of body COM w.r.t subtree COM
     mjtNum com[3];
     mju_sub3(com, d->xipos+3*b, subtree_com);
 
-    // skew symmetric matrix representing body_com vector
-    mjtNum com_mat[9] = {0};
-    com_mat[1] = -com[2];
-    com_mat[2] = com[1];
-    com_mat[3] = com[2];
-    com_mat[5] = -com[0];
-    com_mat[6] = -com[1];
-    com_mat[7] = com[0];
-
-    // term2 = moment of linear momentum
-    mju_mulMatMat(term2, com_mat, jacp, 3, 3, nv);   // term2 = com_mat * jacp
-    mju_scl(term2, term2, m->body_mass[b], 3 * nv);  // term2 = com_mat * jacp * mass
-
-    // mat += term1 + term2
-    mju_addTo(mat, term1, 3*nv);
-    mju_addTo(mat, term2, 3*nv);
+    // add angular momentum about the body COM, then the moment of linear momentum
+    for (int j=last; j >= 0; j=m->dof_parentid[j]) {
+      const mjtNum* cdof = d->cdof+6*j;
+      mjtNum jacp[3], angular[3], moment[3];
+      writeJacCol(jacp, NULL, cdof, offset, 0, 1);
+      mji_mulMatVec3(angular, world_inertia, cdof);
+      mji_cross(moment, com, jacp);
+      for (int i=0; i < 3; i++) {
+        mat[i*nv+j] += angular[i];
+        mat[i*nv+j] += moment[i] * m->body_mass[b];
+      }
+    }
   }
-
-  mj_freeStack(d);
 }
 
 

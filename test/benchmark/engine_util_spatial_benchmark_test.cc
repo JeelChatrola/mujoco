@@ -14,6 +14,8 @@
 
 // A benchmark for comparing different implementations of engine_util_spatial methods.
 
+#include <vector>
+
 #include <benchmark/benchmark.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -46,6 +48,28 @@ void BM_RotVecQuat(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations());
 }
 BENCHMARK(BM_RotVecQuat);
+
+// Compute the matrix for the whole model, including all independent trees.
+static void BM_SubtreeMatrix(benchmark::State& state, const char* path,
+                             void (*compute)(const mjModel*, mjData*, mjtNum*, int)) {
+  MujocoErrorTestGuard guard;
+  MjModelPtr m(LoadModelFromPath(path));
+  ASSERT_THAT(m, testing::NotNull());
+  MjDataPtr d = MakeData(m);
+  mj_kinematics(m.get(), d.get());
+  mj_comPos(m.get(), d.get());
+  std::vector<mjtNum> matrix(3 * m->nv);
+  for (auto s : state) {
+    compute(m.get(), d.get(), matrix.data(), 0);
+    benchmark::ClobberMemory();
+  }
+}
+BENCHMARK_CAPTURE(BM_SubtreeMatrix, ComHumanoid, "humanoid/humanoid.xml", mj_jacSubtreeCom);
+BENCHMARK_CAPTURE(BM_SubtreeMatrix, ComHumanoid100, "humanoid/humanoid100.xml", mj_jacSubtreeCom);
+BENCHMARK_CAPTURE(BM_SubtreeMatrix, ComParticle, "replicate/particle.xml", mj_jacSubtreeCom);
+BENCHMARK_CAPTURE(BM_SubtreeMatrix, AngMomHumanoid, "humanoid/humanoid.xml", mj_angmomMat);
+BENCHMARK_CAPTURE(BM_SubtreeMatrix, AngMomHumanoid100, "humanoid/humanoid100.xml", mj_angmomMat);
+BENCHMARK_CAPTURE(BM_SubtreeMatrix, AngMomParticle, "replicate/particle.xml", mj_angmomMat);
 
 }  // namespace
 }  // namespace mujoco
