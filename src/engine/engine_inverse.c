@@ -122,9 +122,13 @@ static void discreteAcc(const mjModel* m, mjData* d) {
     }
 
     // set qfrc = (M + h*diag(B)) * qacc
+    const int* joint_index = NULL;
+    if (mj_useActuatorIndex(m, d, mjOBJ_JOINT)) {
+      joint_index = mj_indexActuators(m, d, mjOBJ_JOINT);
+    }
     mj_mulM(m, d, qfrc, qacc);
     for (int i=0; i < nv; i++) {
-      qfrc[i] += m->opt.timestep * mj_dofDampingDeriv(m, d, i) * d->qacc[i];
+      qfrc[i] += m->opt.timestep * mj_dofDampingDeriv(m, d, i, joint_index) * d->qacc[i];
     }
     break;
   }

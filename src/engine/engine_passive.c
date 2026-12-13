@@ -840,17 +840,25 @@ static void mj_springdamper(const mjModel* m, mjData* d) {
 
   // dof-level dampers
   if (enbl_damper) {
+    const int* joint_index = NULL;
+    if (mj_useActuatorIndex(m, d, mjOBJ_JOINT)) {
+      mj_markStack(d);
+      joint_index = mj_indexActuators(m, d, mjOBJ_JOINT);
+    }
     int nv_awake = sleep_filter ? d->nv_awake : nv;
     for (int j = 0; j < nv_awake; j++) {
       int i = sleep_filter ? d->dof_awake_ind[j] : j;
       mjtNum poly[mjNPOLY];
       mju_copy(poly, m->dof_dampingpoly + mjNPOLY*i, mjNPOLY);
       mjtNum damping = m->dof_damping[i]
-                       + mj_actuatorDamping(m, mjOBJ_JOINT, m->dof_jntid[i], poly);
+                       + mj_indexedDamping(m, mjOBJ_JOINT, m->dof_jntid[i], poly, joint_index);
       if (damping != 0 || !mju_isZero(poly, mjNPOLY)) {
         mjtNum v = d->qvel[i];
         d->qfrc_damper[i] = -v * mju_polyForce(damping, poly, v, mjNPOLY, 1);
       }
+    }
+    if (joint_index) {
+      mj_freeStack(d);
     }
   }
 
@@ -916,6 +924,11 @@ static void mj_springdamper(const mjModel* m, mjData* d) {
   }
 
   // tendon-level spring-dampers
+  const int* tendon_index = NULL;
+  if (mj_useActuatorIndex(m, d, mjOBJ_TENDON)) {
+    mj_markStack(d);
+    tendon_index = mj_indexActuators(m, d, mjOBJ_TENDON);
+  }
   for (int i=0; i < ntendon; i++) {
     // skip sleeping or static tendon
     if (sleep_filter && mj_tendonSleepState(m, d, i) != mjS_AWAKE) {
@@ -924,7 +937,7 @@ static void mj_springdamper(const mjModel* m, mjData* d) {
 
     // compute spring and damper forces along tendon
     mjtNum frc_spring, frc_damper;
-    mj_tendonSpringDamper(m, d, i, &frc_spring, &frc_damper);
+    mj_tendonSpringDamper(m, d, i, &frc_spring, &frc_damper, tendon_index);
 
     // transform to joint torque, add to qfrc_{spring, damper}
     if (frc_spring || frc_damper) {
@@ -936,6 +949,9 @@ static void mj_springdamper(const mjModel* m, mjData* d) {
         d->qfrc_damper[k] += J * frc_damper;
       }
     }
+  }
+  if (tendon_index) {
+    mj_freeStack(d);
   }
 }
 

@@ -2326,13 +2326,14 @@ static const mjtNum* tendonLengthSpring(const mjModel* m, const mjData* d, int i
 
 
 // evaluate tendon i damper magnitude D = v*poly(v) and optional derivative dD; return 1 if nonzero
-static int tendonDamperForce(const mjModel* m, const mjData* d, int i, mjtNum* D, mjtNum* dD) {
+static int tendonDamperForce(const mjModel* m, const mjData* d, int i, mjtNum* D, mjtNum* dD,
+                             const int* index) {
   if (mjDISABLED(mjDSBL_DAMPER)) {
     return 0;
   }
   mjtNum dpoly[mjNPOLY];
   mju_copy(dpoly, m->tendon_dampingpoly + mjNPOLY*i, mjNPOLY);
-  mjtNum damping = m->tendon_damping[i] + mj_actuatorDamping(m, mjOBJ_TENDON, i, dpoly);
+  mjtNum damping = m->tendon_damping[i] + mj_indexedDamping(m, mjOBJ_TENDON, i, dpoly, index);
   if (!damping && mju_isZero(dpoly, mjNPOLY)) {
     return 0;
   }
@@ -2352,6 +2353,12 @@ static int tendonDamperForce(const mjModel* m, const mjData* d, int i, mjtNum* D
 //   optional outputs: frc, frc_spring, frc_damper, dTdx, dTdv; return 0 if not a cable
 int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
                    mjtNum* frc_spring, mjtNum* frc_damper, mjtNum* dTdx, mjtNum* dTdv) {
+  return mj_indexedCable(m, d, i, frc, frc_spring, frc_damper, dTdx, dTdv, NULL);
+}
+
+
+int mj_indexedCable(const mjModel* m, const mjData* d, int i, mjtNum* frc, mjtNum* frc_spring,
+                    mjtNum* frc_damper, mjtNum* dTdx, mjtNum* dTdv, const int* index) {
   if (m->tendon_type[i] != mjTENDON_SPATIAL) {
     return 0;
   }
@@ -2382,7 +2389,7 @@ int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
 
   // damper force, damping includes the contribution of actuators
   mjtNum D = 0, dD = 0;
-  tendonDamperForce(m, d, i, &D, dTdv ? &dD : NULL);
+  tendonDamperForce(m, d, i, &D, dTdv ? &dD : NULL, index);
 
   // tension T and its partials T_S, T_D, saturated outside the band |z| < zmax
 #ifdef mjUSESINGLE
@@ -2428,12 +2435,12 @@ int mj_tendonCable(const mjModel* m, const mjData* d, int i, mjtNum* frc,
 
 // compute spring and damper forces along tendon i, zero when disabled
 void mj_tendonSpringDamper(const mjModel* m, const mjData* d, int i,
-                           mjtNum* frc_spring, mjtNum* frc_damper) {
+                           mjtNum* frc_spring, mjtNum* frc_damper, const int* index) {
   *frc_spring = 0;
   *frc_damper = 0;
 
   // cable: pull-only spring-damper
-  if (mj_tendonCable(m, d, i, NULL, frc_spring, frc_damper, NULL, NULL)) {
+  if (mj_indexedCable(m, d, i, NULL, frc_spring, frc_damper, NULL, NULL, index)) {
     return;
   }
 
@@ -2453,15 +2460,71 @@ void mj_tendonSpringDamper(const mjModel* m, const mjData* d, int i,
 
   // damper force: velocity, damping includes the contribution of actuators
   mjtNum D;
-  if (tendonDamperForce(m, d, i, &D, NULL)) {
+  if (tendonDamperForce(m, d, i, &D, NULL, index)) {
     *frc_damper = -D;
   }
 }
 
 
+// Only index when several objects would each scan the whole actuator list. Fall back
+// to the scan for tight arenas and in parallel dispatch (where stack use is shared).
+int mj_useActuatorIndex(const mjModel* m, const mjData* d, mjtObj type) {
+  if (m->nactuator < 32 || d->threadlock) {
+    return 0;
+  }
+  int n = type == mjOBJ_JOINT ? m->njnt : m->ntendon;
+  const int* ids = type == mjOBJ_JOINT ? m->jnt_actuatorid : m->tendon_actuatorid;
+  int count = 0;
+  for (int i=0; i < n; i++) {
+    count += ids[i] < -1;
+  }
+  if (count < 4) {
+    return 0;
+  }
+
+  // Keep the stack space needed by nested calls to mj_tendonDot.
+  size_t bytes = mj_stackFrameBytes() +
+                 mj_stackBytes(((size_t)n + m->nactuator)*sizeof(int), _Alignof(int));
+  if (type == mjOBJ_TENDON) {
+    size_t nv = m->nv;
+    bytes += mj_stackFrameBytes() + mj_stackBytes(nv*sizeof(int), _Alignof(int))
+             + 3*mj_stackBytes(3*nv*sizeof(mjtNum), _Alignof(mjtNum))
+             + mj_stackBytes(nv*sizeof(mjtNum), _Alignof(mjtNum));
+  }
+  return mj_stackBytesAvailable(d) >= bytes;
+}
+
+
+// common transmission test for the index builder and the direct scan
+static inline int actuatorMatches(mjtObj type, int trn) {
+  return type == mjOBJ_JOINT ? trn == mjTRN_JOINT || trn == mjTRN_JOINTINPARENT :
+                               trn == mjTRN_TENDON;
+}
+
+
+// One head per target followed by one link per actuator. Insert backwards to preserve
+// summation order. Read gears and coefficients at use time, including zero terms.
+const int* mj_indexActuators(const mjModel* m, mjData* d, mjtObj type) {
+  int n = type == mjOBJ_JOINT ? m->njnt : m->ntendon;
+  int* head = mjSTACKALLOC(d, (size_t)n + m->nactuator, int);
+  int* next = head + n;
+  mju_fillInt(head, -1, n);
+  for (int k=m->nactuator-1; k >= 0; k--) {
+    if (actuatorMatches(type, m->actuator_trntype[k])) {
+      int id = m->actuator_trnid[2*k];
+      if (id >= 0 && id < n) {
+        next[k] = head[id];
+        head[id] = k;
+      }
+    }
+  }
+  return head;
+}
+
+
 // sum gear^2-scaled actuator scalar (and optional polynomial) contributions onto a joint or tendon
 static mjtNum actuatorGearSum(const mjModel* m, mjtObj type, int id, const mjtNum* val,
-                              const mjtNum* valpoly, mjtNum poly[mjNPOLY]) {
+                              const mjtNum* valpoly, mjtNum poly[mjNPOLY], const int* index) {
   int actuatorid = type == mjOBJ_JOINT ? m->jnt_actuatorid[id] : m->tendon_actuatorid[id];
   if (actuatorid == -1) {
     return 0;
@@ -2479,18 +2542,11 @@ static mjtNum actuatorGearSum(const mjModel* m, mjtObj type, int id, const mjtNu
     return val[actuatorid] * gear2;
   }
 
-  // actuatorid < -1: scan all actuators for contributions
+  // multiple actuators contribute: walk just this target's list if available
   mjtNum total = 0;
-  for (int k=0; k < m->nactuator; k++) {
-    if (m->actuator_trnid[2*k] != id) {
-      continue;
-    }
-    if (type == mjOBJ_JOINT &&
-        m->actuator_trntype[k] != mjTRN_JOINT &&
-        m->actuator_trntype[k] != mjTRN_JOINTINPARENT) {
-      continue;
-    }
-    if (type == mjOBJ_TENDON && m->actuator_trntype[k] != mjTRN_TENDON) {
+  const int* next = index ? index + (type == mjOBJ_JOINT ? m->njnt : m->ntendon) : NULL;
+  for (int k=index ? index[id] : 0; k >= 0 && k < m->nactuator; k=next ? next[k] : k+1) {
+    if (!next && (m->actuator_trnid[2*k] != id || !actuatorMatches(type, m->actuator_trntype[k]))) {
       continue;
     }
     mjtNum gear = m->actuator_gear[6*m->actuator_outadr[k]];
@@ -2512,7 +2568,13 @@ mjtNum mj_actuatorDamping(const mjModel* m, mjtObj type, int id, mjtNum poly[mjN
     mjERROR("only joint and tendon objects can inherit damping from actuators");
     return 0;
   }
-  return actuatorGearSum(m, type, id, m->actuator_damping, m->actuator_dampingpoly, poly);
+  return mj_indexedDamping(m, type, id, poly, NULL);
+}
+
+
+mjtNum mj_indexedDamping(const mjModel* m, mjtObj type, int id, mjtNum poly[mjNPOLY],
+                         const int* index) {
+  return actuatorGearSum(m, type, id, m->actuator_damping, m->actuator_dampingpoly, poly, index);
 }
 
 
@@ -2522,7 +2584,12 @@ mjtNum mj_actuatorArmature(const mjModel* m, mjtObj type, int id) {
     mjERROR("only joint and tendon objects can inherit armature from actuators");
     return 0;
   }
-  return actuatorGearSum(m, type, id, m->actuator_armature, NULL, NULL);
+  return mj_indexedArmature(m, type, id, NULL);
+}
+
+
+mjtNum mj_indexedArmature(const mjModel* m, mjtObj type, int id, const int* index) {
+  return actuatorGearSum(m, type, id, m->actuator_armature, NULL, NULL, index);
 }
 
 

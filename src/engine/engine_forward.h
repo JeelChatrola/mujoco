@@ -70,7 +70,7 @@ void mj_discrete(const mjModel* m, mjData* d);
 int mj_hasEulerDamping(const mjModel* m, const int* index, int nv);
 
 // velocity derivative of joint and actuator damping force for one dof
-mjtNum mj_dofDampingDeriv(const mjModel* m, const mjData* d, int dof);
+mjtNum mj_dofDampingDeriv(const mjModel* m, const mjData* d, int dof, const int* index);
 
 // assemble M - dt*qDeriv into mat (flg_full=1: full D with rne deriv, 0: lower M without)
 void mj_implicitMatrix(const mjModel* m, mjData* d, mjtNum* mat, int flg_full);
