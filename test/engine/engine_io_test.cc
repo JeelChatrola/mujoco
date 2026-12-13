@@ -361,6 +361,48 @@ void ExpectBuffersEqual(const mjModel* m, const mjData* d1, const mjData* d2) {
 #undef X
 }
 
+TEST_F(EngineIoTest, LargeFreshDataMatchesReset) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <size nuserdata="300000"/>
+    <option><flag sleep="enable"/></option>
+    <worldbody>
+      <body pos="0 0 1"><freejoint/><geom size=".1"/></body>
+      <body mocap="true" pos="1 2 3"/>
+    </worldbody>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model.get(), NotNull()) << error;
+  MjDataPtr fresh = MakeData(model);
+  ASSERT_THAT(fresh.get(), NotNull());
+  ASSERT_GT(fresh->nbuffer, 1 << 20);
+#define X(type, name, nr, nc) \
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(fresh->name) % 64, 0) << #name;
+  MJDATA_POINTERS
+#undef X
+
+  MjDataPtr copy(mj_copyData(nullptr, model.get(), fresh.get()));
+  ExpectBuffersEqual(model.get(), copy.get(), fresh.get());
+  mj_resetDataDebug(model.get(), copy.get(), 0x7f);
+  copy->userdata[model->nuserdata-1] = 1;
+  mj_resetData(model.get(), copy.get());
+  ExpectBuffersEqual(model.get(), copy.get(), fresh.get());
+  mj_step(model.get(), fresh.get());
+  mj_step(model.get(), copy.get());
+  ExpectBuffersEqual(model.get(), copy.get(), fresh.get());
+
+  {
+    MisalignedAllocator allocator;
+    MjDataPtr custom = MakeData(model);
+    ASSERT_EQ(reinterpret_cast<std::uintptr_t>(custom->buffer) % 64, 16);
+    mj_step(model.get(), custom.get());
+    ExpectBuffersEqual(model.get(), custom.get(), fresh.get());
+  }
+  EXPECT_EQ(misaligned_nblock.load(), 0);
+}
+
 TEST_F(EngineIoTest, MisalignedUserAllocator) {
   static constexpr char xml[] = R"(
   <mujoco>

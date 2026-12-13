@@ -98,6 +98,9 @@ void mj_makeDofDofMaps(int nv, int nM, int nC, int nD,
 // if the model buffer is unallocated the initial configuration will not be set
 MJAPI mjData* mj_makeData(const mjModel* m);
 
+// allocate mjData without initializing plugins, optionally reset it before returning
+void mji_makeData(mjData** dest, const mjModel* m, int reset);
+
 // allocate mjData corresponding to given model, used internally
 MJAPI void mj_makeRawData(mjData** dest, const mjModel* m);
 

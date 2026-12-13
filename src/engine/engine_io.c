@@ -1020,8 +1020,11 @@ static void freeDataBuffers(mjData* d) {
 }
 
 
-// allocate and initialize raw mjData structure
-void mj_makeRawData(mjData** dest, const mjModel* m) {
+static void resetData(const mjModel* m, mjData* d, unsigned char debug_value, int zeroed);
+
+
+// allocate mjData without initializing plugins, optionally reset it before returning
+void mji_makeData(mjData** dest, const mjModel* m, int reset) {
   intptr_t offset = 0;
   int allocate = *dest ? 0 : 1;
   mjData* d = NULL;
@@ -1059,8 +1062,18 @@ void mj_makeRawData(mjData** dest, const mjModel* m) {
   // copy stack size from model
   d->narena = m->narena;
 
-  // allocate buffer
-  d->buffer = mju_malloc(d->nbuffer);
+  // The arrays are individually aligned by mj_setPtrData. Let calloc supply fresh zero pages
+  // for large buffers, including unused sparse capacity. Windows uses _aligned_free instead.
+  int zeroed = 0;
+#if !defined(_WIN32) && !defined(MEMORY_SANITIZER)
+  if (reset && d->nbuffer >= (1 << 20) && !mju_user_malloc && !mju_user_free) {
+    d->buffer = calloc(1, d->nbuffer);
+    zeroed = d->buffer != NULL;
+  }
+#endif
+  if (!d->buffer) {
+    d->buffer = mju_malloc(d->nbuffer);
+  }
   if (!d->buffer) {
     if (allocate) mju_free(d);
     mjERROR("could not allocate mjData buffer");
@@ -1084,22 +1097,32 @@ void mj_makeRawData(mjData** dest, const mjModel* m) {
   // clear nplugin (overwritten by mj_initPlugin)
   d->nplugin = 0;
 
-  // set all trees awake, treat static bodies as awake: plugin init can call mj_kinematics
-  mju_fillInt(d->tree_asleep, kAwake, m->ntree);
-  mj_updateSleepInit(m, d, /*flg_staticawake*/ 1);
-
-  // copy pointer if allocated here
+  // Publish the allocation before reset so the compiler can clean up on error.
   if (allocate) {
     *dest = d;
   }
+
+  if (reset) {
+    resetData(m, d, 0, zeroed);
+  } else {
+    // Plugin init can call mj_kinematics before reset, treating static bodies as awake.
+    mju_fillInt(d->tree_asleep, kAwake, m->ntree);
+    mj_updateSleepInit(m, d, /*flg_staticawake=*/1);
+  }
+}
+
+
+// allocate raw mjData for callers that will initialize the buffer themselves
+void mj_makeRawData(mjData** dest, const mjModel* m) {
+  mji_makeData(dest, m, /*reset=*/0);
 }
 
 
 // allocate and initialize mjData structure
 mjData* mj_makeData(const mjModel* m) {
   mjData* d = NULL;
-  mj_makeRawData(&d, m);
-  if (d) {
+  mji_makeData(&d, m, /*reset=*/!m->nplugin);
+  if (d && m->nplugin) {
     initPluginOrFree(m, d);
     mj_resetData(m, d);
   }
@@ -1319,7 +1342,7 @@ void mj_resetPlastic(const mjModel* m, mjData* d) {
 
 // clear data, set defaults; must not call mju_error (warn instead), as callers rely on
 // mj_resetData as an infallible recovery path to restore a valid mjData after a trapped error
-static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
+static void resetData(const mjModel* m, mjData* d, unsigned char debug_value, int zeroed) {
   // warn if history buffers cannot be initialized
   mjtNum dt = m->opt.timestep;
   if (m->nhistory && dt <= 0) {
@@ -1409,15 +1432,15 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
   //------------------------------ clear buffer, set defaults
 
   // fill buffer with debug_value (normally 0)
+  if (!zeroed) {
 #ifdef mjUSEASAN
-  {
     #define X(type, name, nr, nc) memset(d->name, (int)debug_value, sizeof(type)*(m->nr)*(nc));
     MJDATA_POINTERS
     #undef X
-  }
 #else
-  memset(d->buffer, (int)debug_value, d->nbuffer);
+    memset(d->buffer, (int)debug_value, d->nbuffer);
 #endif
+  }
 
 #ifdef MEMORY_SANITIZER
   // under MSAN, mark the entire buffer as uninitialized
@@ -1425,23 +1448,25 @@ static void resetData(const mjModel* m, mjData* d, unsigned char debug_value) {
 #endif
 
   // zero out user-settable state and input arrays (MSAN: mark as initialized)
-  mju_zero(d->qpos, m->nq);
-  mju_zero(d->qvel, m->nv);
-  mju_zero(d->act, m->na);
-  mju_zero(d->plastic, m->nplastic);
+  if (!zeroed) {
+    mju_zero(d->qpos, m->nq);
+    mju_zero(d->qvel, m->nv);
+    mju_zero(d->act, m->na);
+    mju_zero(d->plastic, m->nplastic);
+    mju_zero(d->qfrc_applied, m->nv);
+    mju_zero(d->xfrc_applied, 6*m->nbody);
+    mju_zero(d->qacc, m->nv);  // input to inverse dynamics
+    mju_zero(d->qacc_warmstart, m->nv);
+    mju_zero(d->act_dot, m->na);
+    mju_zero(d->userdata, m->nuserdata);
+    mju_zero(d->mocap_pos, 3*m->nmocap);
+    mju_zero(d->mocap_quat, 4*m->nmocap);
+    mju_zero(d->flexvert_lambda, m->nflexvert);
+    mju_zeroInt(d->flexvert_conage, m->nflexvert);
+    memset(d->flex_hessian_valid, 0, m->nflex * sizeof(mjtBool));
+  }
   mj_resetCtrl(m, d);
   for (int i=0; i < m->neq; i++) d->eq_active[i] = m->eq_active0[i];
-  mju_zero(d->qfrc_applied, m->nv);
-  mju_zero(d->xfrc_applied, 6*m->nbody);
-  mju_zero(d->qacc, m->nv);  // input to inverse dynamics
-  mju_zero(d->qacc_warmstart, m->nv);
-  mju_zero(d->act_dot, m->na);
-  mju_zero(d->userdata, m->nuserdata);
-  mju_zero(d->mocap_pos, 3*m->nmocap);
-  mju_zero(d->mocap_quat, 4*m->nmocap);
-  mju_zero(d->flexvert_lambda, m->nflexvert);
-  mju_zeroInt(d->flexvert_conage, m->nflexvert);
-  memset(d->flex_hessian_valid, 0, m->nflex * sizeof(mjtBool));
 
   // initialize ctrl history buffers: timestamps at [-n*dt, ..., -dt]
   for (int i = 0; i < m->nactuator; i++) {
@@ -1738,13 +1763,13 @@ void mj_resetData(const mjModel* m, mjData* d) {
   // emit step timing diagnostics before timers are cleared
   mj_logTimingDiagnostics(d);
 
-  resetData(m, d, 0);
+  resetData(m, d, 0, 0);
 }
 
 
 // clear data, set data->qpos = model->qpos0, fill with debug_value
 void mj_resetDataDebug(const mjModel* m, mjData* d, unsigned char debug_value) {
-  resetData(m, d, debug_value);
+  resetData(m, d, debug_value, 0);
 }
 
 
@@ -1753,7 +1778,7 @@ void mj_resetDataKeyframe(const mjModel* m, mjData* d, int key) {
   // emit step timing diagnostics before timers are cleared
   mj_logTimingDiagnostics(d);
 
-  resetData(m, d, 0);
+  resetData(m, d, 0, 0);
 
   // copy keyframe data if key is valid
   if (key >= 0 && key < m->nkey) {
