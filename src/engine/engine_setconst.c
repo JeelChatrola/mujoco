@@ -1307,14 +1307,61 @@ static void setKinematics0(mjModel* m, mjData* d) {
 }
 
 
+// M is block diagonal across trees. Solve only the affected blocks, with
+// zero padding to preserve the four-column grouping of full-length mju_dot.
+typedef struct {
+  int first, count;   // dofs to solve
+  int offset, width;  // padded range for dot products
+} InertiaRange;
+
+
+static InertiaRange inertiaRange(const mjModel* m, int tree1, int tree2) {
+  int first = m->tree_dofadr[tree1];
+  int end = m->tree_dofadr[tree2] + m->tree_dofnum[tree2];
+  int offset = first - first%4;
+  int width = mjMIN(m->nv, (end+3) & ~3) - offset;
+  return (InertiaRange){first, end-first, offset, width};
+}
+
+
+// solve one row in global indexing; the world body's B row lists all dofs in order
+static void solveInertiaRow(const mjModel* m, const mjData* d, mjtNum* x, InertiaRange range) {
+  const int* index = range.count == m->nv ? NULL : m->B_colind + range.first;
+  mj_solveLD(x, d->qLD, d->qLDiagInv, range.count, 1, m->M_rownnz, m->M_rowadr, m->M_colind,
+             index);
+}
+
+
+// J * inv(M) * J' or norm(inv(M) * J') for a single sparse Jacobian row
+static mjtNum sparseInertia(const mjModel* m, const mjData* d, mjtNum* jac, mjtNum* tmp,
+                            const mjtNum* values, const int* colind, int adr, int nnz, int norm) {
+  if (!nnz) {
+    return 0;
+  }
+
+  // sparse columns are sorted; tendon and reference-site rows may span several trees
+  InertiaRange range = inertiaRange(m, m->dof_treeid[colind[adr]],
+                                   m->dof_treeid[colind[adr+nnz-1]]);
+  mjtNum* row = norm ? tmp : jac;
+  mju_zero(row + range.offset, range.width);
+  for (int i=adr; i < adr+nnz; i++) {
+    row[colind[i]] = values[i];
+  }
+  if (!norm) {
+    mju_copy(tmp + range.offset, jac + range.offset, range.width);
+  }
+  solveInertiaRow(m, d, tmp, range);
+  return norm ? mju_norm(tmp + range.offset, range.width)
+              : mju_dot(jac + range.offset, tmp + range.offset, range.width);
+}
+
+
 // set inertial quantities that depend on qpos0; assume kinematics0 already executed
 static void setInertia0(mjModel* m, mjData* d) {
   int nv = m->nv;
-  mjtNum A[36] = {0};
   mj_markStack(d);
   mjtNum* jac = mjSTACKALLOC(d, 6*nv, mjtNum);
-  mjtNum* tmp = mjSTACKALLOC(d, 6*nv, mjtNum);
-  mjtNum* moment = mjSTACKALLOC(d, nv, mjtNum);
+  mjtNum* tmp = mjSTACKALLOC(d, m->ntree == 1 ? 6*nv : nv, mjtNum);
 
   // compute dof_M0 for CRB algorithm
   mj_setM0(m, d);
@@ -1341,18 +1388,31 @@ static void setInertia0(mjModel* m, mjData* d) {
       m->body_invweight0[2*i+1] = 0;
     }
 
-    // general body: full inertia
+    // general body: only the diagonal of J*inv(M)*J' is needed
     else {
-      if (nv) {
-        // inverse spatial inertia: A = J*inv(M)*J'
+      mjtNum diag[6];
+      if (m->ntree == 1) {
+        // All columns belong to this tree: solve all six rows together.
         mj_jacBodyCom(m, d, jac, jac+3*nv, i);
         mj_solveM(m, d, tmp, jac, 6);
-        mju_mulMatMatT(A, jac, tmp, 6, nv, 6);
+        for (int j=0; j < 6; j++) {
+          diag[j] = mju_dot(jac+j*nv, tmp+j*nv, nv);
+        }
+      } else {
+        int tree = m->body_treeid[i];
+        InertiaRange range = inertiaRange(m, tree, tree);
+        int width = range.width;
+        mj_jacSparse(m, d, jac, jac+3*width, d->xipos+3*i, i, width,
+                     m->B_colind + range.offset, /*flg_skipcommon=*/0);
+        for (int j=0; j < 6; j++) {
+          mju_copy(tmp + range.offset, jac+j*width, width);
+          solveInertiaRow(m, d, tmp, range);
+          diag[j] = mju_dot(jac+j*width, tmp + range.offset, width);
+        }
       }
 
-      // average diagonal and assign
-      m->body_invweight0[2*i] = (A[0] + A[7] + A[14])/3;
-      m->body_invweight0[2*i+1] = (A[21] + A[28] + A[35])/3;
+      m->body_invweight0[2*i] = (diag[0] + diag[1] + diag[2])/3;
+      m->body_invweight0[2*i+1] = (diag[3] + diag[4] + diag[5])/3;
     }
   }
 
@@ -1382,27 +1442,24 @@ static void setInertia0(mjModel* m, mjData* d) {
         dnum = 1;
       }
 
-      // inverse joint inertia:  A = J*inv(M)*J'
-      if (nv) {
-        mju_zero(jac, dnum*nv);
-        for (int j=0; j < dnum; j++) {
-          jac[j*(nv+1) + id] = 1;
-        }
-        mj_solveM(m, d, tmp, jac, dnum);
-        mju_mulMatMatT(A, jac, tmp, dnum, nv, dnum);
+      // solve for the joint's unit vectors and read only their diagonal entries
+      int tree = m->dof_treeid[id];
+      InertiaRange range = inertiaRange(m, tree, tree);
+      mjtNum diag[6];
+      for (int j=0; j < dnum; j++) {
+        mju_zero(tmp + range.first, range.count);
+        tmp[id+j] = 1;
+        solveInertiaRow(m, d, tmp, range);
+        diag[j] = tmp[id+j];
       }
 
-      // average diagonal and assign
-      if (dnum == 6) {
-        m->dof_invweight0[id] = m->dof_invweight0[id+1] = m->dof_invweight0[id+2] =
-          (A[0] + A[7] + A[14])/3;
-        m->dof_invweight0[id+3] = m->dof_invweight0[id+4] = m->dof_invweight0[id+5] =
-          (A[21] + A[28] + A[35])/3;
-      } else if (dnum == 3) {
-        m->dof_invweight0[id] = m->dof_invweight0[id+1] = m->dof_invweight0[id+2] =
-          (A[0] + A[4] + A[8])/3;
+      if (dnum == 1) {
+        m->dof_invweight0[id] = diag[0];
       } else {
-        m->dof_invweight0[id] = A[0];
+        for (int j=0; j < dnum; j+=3) {
+          mjtNum avg = (diag[j] + diag[j+1] + diag[j+2])/3;
+          mju_fill(m->dof_invweight0 + id+j, avg, 3);
+        }
       }
     }
   }
@@ -1433,32 +1490,25 @@ static void setInertia0(mjModel* m, mjData* d) {
 
         // handle general edge
         else {
-          // make dense vector into tmp
-          mju_sparse2dense(tmp, d->flexedge_J, 1, nv, m->flexedge_J_rownnz+i,
-                           m->flexedge_J_rowadr+i, m->flexedge_J_colind);
-
-          // solve into tmp+nv
-          mj_solveM(m, d, tmp+nv, tmp, 1);
-          m->flexedge_invweight0[i] = mju_dot(tmp, tmp+nv, nv);
+          m->flexedge_invweight0[i] = sparseInertia(
+              m, d, jac, tmp, d->flexedge_J, m->flexedge_J_colind,
+              m->flexedge_J_rowadr[i], m->flexedge_J_rownnz[i], /*norm=*/0);
         }
       }
     }
 
     // compute tendon_invweight0
     for (int i=0; i < m->ntendon; i++) {
-      mju_sparse2dense(tmp, d->ten_J, 1, nv, m->ten_J_rownnz+i, m->ten_J_rowadr+i, m->ten_J_colind);
-
-      // solve into tmp+nv
-      mj_solveM(m, d, tmp+nv, tmp, 1);
-      m->tendon_invweight0[i] = mju_dot(tmp, tmp+nv, nv);
+      m->tendon_invweight0[i] = sparseInertia(
+          m, d, jac, tmp, d->ten_J, m->ten_J_colind,
+          m->ten_J_rowadr[i], m->ten_J_rownnz[i], /*norm=*/0);
     }
 
     // compute actuator_acc0, one per force output (moment row)
     for (int i=0; i < m->nout; i++) {
-      mju_sparse2dense(moment, d->actuator_moment, 1, nv, d->moment_rownnz + i,
-                       d->moment_rowadr + i, d->moment_colind);
-      mj_solveM(m, d, tmp, moment, 1);
-      m->actuator_acc0[i] = mju_norm(tmp, nv);
+      m->actuator_acc0[i] = sparseInertia(
+          m, d, jac, tmp, d->actuator_moment, d->moment_colind,
+          d->moment_rowadr[i], d->moment_rownnz[i], /*norm=*/1);
     }
   }
 
@@ -1699,10 +1749,8 @@ static void setDampRatio(mjModel* m, mjData* d) {
       mjtNum w = 0;
       for (int k=0; k < outnum; k++) {
         int j = outadr + k;
-        mju_sparse2dense(moment, d->actuator_moment, 1, nv, d->moment_rownnz + j,
-                         d->moment_rowadr + j, d->moment_colind);
-        mj_solveM(m, d, tmp, moment, 1);
-        w += mju_dot(moment, tmp, nv);
+        w += sparseInertia(m, d, moment, tmp, d->actuator_moment, d->moment_colind,
+                           d->moment_rowadr[j], d->moment_rownnz[j], /*norm=*/0);
       }
       w /= outnum;
       if (w > mjMINVAL) {

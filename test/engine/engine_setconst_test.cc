@@ -984,6 +984,81 @@ TEST_F(SetConstTest, SimpleBodyLostSameframeError) {
                              "sameframe no longer holds"));
 }
 
+// Compare against full-width solves with trees starting between SIMD groups,
+// a welded site, and tendon and actuator rows spanning non-adjacent trees.
+TEST_F(SetConstTest, InertiaAcrossIndependentTrees) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <default>
+      <geom size=".1" pos=".1 .2 .3" mass="1" contype="0" conaffinity="0"/>
+    </default>
+    <worldbody>
+      <body><joint name="first"/><geom/></body>
+      <body>
+        <joint type="ball"/><geom/>
+        <body pos=".5 0 0">
+          <joint axis="1 1 0"/><geom/>
+          <body pos="0 .2 0"><site name="a" pos="0 .1 .2"/></body>
+        </body>
+      </body>
+      <body><freejoint/><geom/></body>
+      <body>
+        <joint name="last" axis="1 0 0"/><joint axis="0 1 0"/><geom/>
+        <site name="b" pos=".1 .2 .3"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="t"><joint joint="first" coef="2"/><joint joint="last" coef="-1"/></fixed>
+    </tendon>
+    <actuator>
+      <motor site="a" gear="1 2 3 4 5 6"/>
+      <motor site="b" refsite="a" gear="2 -1 1 1 0 1"/>
+      <motor site="a" refsite="a"/>
+      <motor tendon="t"/>
+    </actuator>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  int nv = m->nv;
+  std::vector<mjtNum> jac(6 * nv), tmp(6 * nv);
+  for (int b = 1; b < m->nbody; ++b) {
+    mj_jacBodyCom(m.get(), d.get(), jac.data(), jac.data() + 3 * nv, b);
+    mj_solveM(m.get(), d.get(), tmp.data(), jac.data(), 6);
+    mjtNum A[36];
+    mju_mulMatMatT(A, jac.data(), tmp.data(), 6, nv, 6);
+    EXPECT_EQ(m->body_invweight0[2 * b], (A[0] + A[7] + A[14]) / 3);
+    EXPECT_EQ(m->body_invweight0[2 * b + 1], (A[21] + A[28] + A[35]) / 3);
+  }
+  // One hinge, a ball, another hinge, the two free-joint triples, two hinges.
+  int first = 0;
+  for (int width : {1, 3, 1, 3, 3, 1, 1}) {
+    mjtNum sum = 0;
+    for (int j = first; j < first + width; ++j) {
+      mju_zero(jac.data(), nv);
+      jac[j] = 1;
+      mj_solveM(m.get(), d.get(), tmp.data(), jac.data(), 1);
+      sum += tmp[j];
+    }
+    for (int j = first; j < first + width; ++j) {
+      EXPECT_EQ(m->dof_invweight0[j], sum / width);
+    }
+    first += width;
+  }
+  mju_sparse2dense(jac.data(), d->ten_J, 1, nv, m->ten_J_rownnz, m->ten_J_rowadr,
+                   m->ten_J_colind);
+  mj_solveM(m.get(), d.get(), tmp.data(), jac.data(), 1);
+  EXPECT_EQ(m->tendon_invweight0[0], mju_dot(jac.data(), tmp.data(), nv));
+  for (int i = 0; i < m->nout; ++i) {
+    mju_sparse2dense(jac.data(), d->actuator_moment, 1, nv, d->moment_rownnz + i,
+                     d->moment_rowadr + i, d->moment_colind);
+    mj_solveM(m.get(), d.get(), tmp.data(), jac.data(), 1);
+    EXPECT_EQ(m->actuator_acc0[i], mju_norm(tmp.data(), nv));
+  }
+}
+
 TEST_F(SetConstTest, DampRatioInertia) {
   constexpr char xml[] = R"(
   <mujoco>
