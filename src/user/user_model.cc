@@ -7128,12 +7128,11 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   m->opt.disableflags |= mjDSBL_CONTACT;
   int enableflags      = m->opt.enableflags;
   m->opt.enableflags  &= ~mjENBL_SLEEP;
-  mj_makeRawData(&d, m);
+  mji_makeData(&d, m, /*reset=*/1);
   if (!d) {
     // m will be deleted by the catch statement in mjCModel::Compile()
     throw mjCError(0, "could not create mjData");
   }
-  mj_resetData(m, d);
 
   // normalize keyframe quaternions
   for (int i = 0; i < m->nkey; i++) { mj_normalizeQuat(m, m->key_qpos + i * m->nq); }
