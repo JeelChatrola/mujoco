@@ -807,12 +807,32 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
         mjtNum fx, fy, cx, cy, ortho_extent;
         mju_camIntrinsics(m, objid, &fx, &fy, &cx, &cy, &ortho_extent);
 
-        if (projection == mjPROJ_PERSPECTIVE) {
+        // Large scenes: store the nearest hit in each output pixel while casting.
+        // Keep pixel-order evaluation for plugins and a separate buffer for normal-only data.
+        int stride = m->sensor_dim[i] / (width*height);
+        int neednormal = (dataspec & (1 << mjRAYDATA_NORMAL)) != 0;
+        int min_geoms = projection == mjPROJ_PERSPECTIVE ? 128 : 16;
+        if (m->ngeom >= min_geoms && width*height >= 16 && !m->nplugin &&
+            (!neednormal || stride >= 4) &&
+            mji_rayCamera(m, d, objid, stride, neednormal, sensordata)) {
+          if (dataspec != (1 << mjRAYDATA_DIST)) {
+            for (int row = 0; row < height; row++) {
+              for (int col = 0; col < width; col++) {
+                mjtNum origin[3], direction[3], normal[3];
+                mju_camPixelRay(origin, direction, cam_xpos, cam_xmat,
+                                col, row, fx, fy, cx, cy, projection, ortho_extent);
+                mjtNum dist = sensordata[0];
+                if (neednormal && dist >= 0) mju_copy3(normal, sensordata+1);
+                sensordata = fillRaydata(sensordata, dataspec, dist, origin, direction,
+                                         normal, cam_xpos, cam_z);
+              }
+            }
+          }
+        } else if (projection == mjPROJ_PERSPECTIVE) {
           // perspective: all rays share origin, different directions
           const int npixel = width * height;
           mj_markStack(d);
           mjtNum* vec = mjSTACKALLOC(d, 3*npixel, mjtNum);
-          int* geomid = mjSTACKALLOC(d, npixel, int);
           mjtNum* dist = mjSTACKALLOC(d, npixel, mjtNum);
           mjtNum* normals = NULL;
           if (dataspec & (1 << mjRAYDATA_NORMAL)) {
@@ -831,7 +851,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
 
           // cast all rays with normals if needed
           mj_multiRay(m, d, cam_xpos, vec, NULL, 1, bodyexclude,
-                      geomid, dist, normals, npixel, mjMAXVAL);
+                      NULL, dist, normals, npixel, mjMAXVAL);
 
           // fill in output for each pixel
           for (int row = 0; row < height; row++) {
