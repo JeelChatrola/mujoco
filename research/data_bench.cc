@@ -113,7 +113,7 @@ static void Startup(const mjModel* m) {
 
 int main(int argc, char** argv) {
   if (argc != 3) {
-    std::fprintf(stderr, "Usage: data_bench MODEL.xml data|collision|camera|parse|mjb|startup\n");
+    std::fprintf(stderr, "Usage: data_bench MODEL.xml data|collision|camera|parse|mjb|startup|transmission\n");
     return 1;
   }
   const char* mode = argv[2];
@@ -151,6 +151,12 @@ int main(int argc, char** argv) {
     int n = std::clamp(50000 / int(m->nbody + 10 * d->ncon), 1, 1000);
     double us = Time([&] { mj_collision(m, d); }, n);
     std::printf("collision_us=%.6f ", us);
+  } else if (!std::strcmp(mode, "transmission")) {
+    mj_fwdPosition(m, d);
+    d->maxuse_stack = d->maxuse_arena = 0;
+    int n = std::clamp(50000 / std::max(1, int(m->nv * m->nactuator)), 1, 1000);
+    double us = Time([&] { mj_transmission(m, d); }, n);
+    std::printf("transmission_us=%.6f ", us);
   } else if (!std::strcmp(mode, "camera")) {
     mj_fwdPosition(m, d);
     d->maxuse_stack = d->maxuse_arena = 0;

@@ -38,6 +38,40 @@ plugins and less selective scenes can take the fallback path. At 16 separated
 bodies, the measured step went from 2.51 to 2.53 µs. Small differences at this
 scale are sensitive to clock resolution and system load.
 
+## Slider-crank extension
+
+The [next build](https://github.com/JeelChatrola/mujoco/commit/94cb230a853ab47e9593d4b98fcacbb997805c46)
+adds [sparse slider-crank moments](https://github.com/JeelChatrola/mujoco/tree/jeel/slider-crank-moments).
+It merges the joint chains affecting each pair of sites and evaluates one column
+at a time, retaining common ancestors. The [separate measurements](slider_cranks.csv)
+replicate the complete linkage from the bundled slider-crank model. Every copy
+includes a forward, backward and out-of-reach actuator.
+
+| Linkages | Upstream step (µs) | Combined step (µs) | Speedup |
+| ---: | ---: | ---: | ---: |
+| 1 | 1.189 | 1.073 | 1.11× |
+| 16 | 13.92 | 9.02 | 1.54× |
+| 128 | 274.5 | 69.8 | 3.93× |
+| 512 | 4,263 | 277.5 | 15.4× |
+| 1,024 | 16,795 | 550.8 | 30.5× |
+| 2,048 | 63,823 | 1,119 | 57.1× |
+| 4,096 | 281,789 | 2,326 | 121.1× |
+
+At 4,096 linkages, timing just `mj_transmission` after a position update gave
+282,238 → 152 µs. Peak scratch was 1,278,000 → 24 bytes. This stage uses a
+separate wall-clock measurement, so it can slightly exceed the full-step CPU
+time. Both builds use a 1 GiB arena from 2,048 linkages onward to accommodate
+the upstream collision stack.
+
+All seven traces matched in each precision. A separate randomized test checked
+32,768 configurations per precision, including shared ancestors, free bodies,
+welds and zero gear. CTest reported zero failures across 5,101 double-precision
+and 5,100 single-precision cases (14 skips in single precision). A separate
+AddressSanitizer build passed 1,328 tests.
+
+To reproduce just this table, substitute `94cb230a853ab47e9593d4b98fcacbb997805c46`
+for the candidate below and add `--case cranks` to the Python command.
+
 ## Allocation and initialization
 
 **8,192 pads, 1 GiB arena.** On an already compiled model, allocating a new
@@ -137,6 +171,7 @@ python3 research/measure_scaling.py "$tmp/base/lib" "$tmp/candidate/lib" \
   --cpu 4 > "$tmp/scaling.csv"
 ```
 
+The original 65 cases exclude the slider-crank extension.
 Use `--case both --size 4096` to isolate one scene or `--check-only` to skip
 timing. For single precision, rebuild both libraries with
 `-DCMAKE_C_FLAGS=-DmjUSESINGLE -DCMAKE_CXX_FLAGS=-DmjUSESINGLE` and pass

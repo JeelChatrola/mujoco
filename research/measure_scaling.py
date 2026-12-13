@@ -9,8 +9,24 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 from run_rollouts import ROOT, replicate
+
+
+def slider_cranks(count):
+    """Replicate the complete linkage and its fixed sites in a grid."""
+    model = ET.parse(ROOT / 'model/slider_crank/slider_crank.xml').getroot()
+    if count > 1:
+        world = model.find('worldbody')
+        rows = ET.SubElement(world, 'replicate', count=str(count // 16), offset='0 1 0')
+        replica = ET.SubElement(rows, 'replicate', count='16', offset='1 0 0')
+        for item in list(world):
+            if item.tag in ('body', 'site'):
+                world.remove(item)
+                replica.append(item)
+        ET.SubElement(model, 'size', memory='128M' if count < 2048 else '1G')
+    return ET.tostring(model, encoding='unicode')
 
 
 def pads(count, slide, cone):
@@ -154,6 +170,8 @@ def camera(n, kind):
 # is the scene size and the number of steps per timed batch, fixed for both builds.
 CASES = {
     'humanoid': ('', [(1, 2048)]),
+    'cranks': ('transmission', [(1, 4096), (16, 1024), (128, 96), (512, 12),
+                                (1024, 4), (2048, 2), (4096, 1)]),
     'arms': ('data', [(1, 8192), (128, 64), (512, 8), (1024, 4)]),
     'pads': ('data', [(1, 8192), (256, 128), (1024, 24), (2048, 12)]),
     'pads-64m': ('data', [(1, 8192), (1024, 24), (2048, 12), (3072, 8)]),
@@ -182,7 +200,9 @@ def scene(out, name, n):
         return ROOT / 'test/benchmark/testdata/humanoid.xml'
     if name == 'arms':
         return replicate(ROOT / 'test/engine/testdata/actuation/refsite.xml', out, n)
-    if name == 'startup':
+    if name == 'cranks':
+        xml = slider_cranks(n)
+    elif name == 'startup':
         xml = pads(n, False, 'elliptic').replace('memory="256M"', 'memory="1G"')
     elif name == 'pads-64m':
         xml = pads(n, False, 'elliptic').replace('memory="256M"', 'memory="64M"')
