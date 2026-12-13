@@ -1550,17 +1550,6 @@ mjtNum mj_tendonDot(const mjModel* m, mjData* d, int id, const mjtNum* vec) {
 }
 
 
-// clear columns along the ancestral dof chain starting at da in a 3 x nv Jacobian
-static void clearDofAncestorCols(const mjModel* m, mjtNum* jac, int nv, int da) {
-  while (da >= 0) {
-    jac[nv*0+da] = 0;
-    jac[nv*1+da] = 0;
-    jac[nv*2+da] = 0;
-    da = m->dof_parentid[da];
-  }
-}
-
-
 // compress nonzero entries of a dense actuator moment row into sparse arrays, scaling by scale
 static int compressMomentRow(mjtNum* moment, int* colind, const mjtNum* row, int nv, mjtNum scale) {
   int nnz = 0;
@@ -1591,11 +1580,9 @@ void mj_transmission(const mjModel* m, mjData* d) {
   int* rowadr = d->moment_rowadr;
   int* colind = d->moment_colind;
 
-  // allocate Jacobians
+  // only slider-crank and body transmissions need dense scratch space
   mj_markStack(d);
-  mjtNum* jac  = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jacA = mjSTACKALLOC(d, 3*nv, mjtNum);
-  mjtNum* jacS = mjSTACKALLOC(d, 3*nv, mjtNum);
+  mjtNum *jac = NULL, *jacA = NULL, *jacS = NULL, *moment_row = NULL;
 
   // define stack variables required for body transmission, don't allocate
   int issparse = mj_isSparse(m);
@@ -1603,9 +1590,6 @@ void mj_transmission(const mjModel* m, mjData* d) {
   mjtNum *efc_force = NULL, *moment_exclude = NULL;
   mjtNum *jacdifp = NULL, *jac1p = NULL, *jac2p = NULL;
   int* chain = NULL;
-
-  // define stack variables required for site transmission, don't allocate
-  mjtNum *jacref = NULL, *moment_row = NULL;
 
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nv_awake < nv;
 
@@ -1748,6 +1732,11 @@ void mj_transmission(const mjModel* m, mjData* d) {
         }
 
         // get Jacobians of axis(jacA) and vec(jac)
+        if (!jac) {
+          jac = mjSTACKALLOC(d, 3*nv, mjtNum);
+          jacA = mjSTACKALLOC(d, 3*nv, mjtNum);
+          jacS = mjSTACKALLOC(d, 3*nv, mjtNum);
+        }
         mj_jacPointAxis(m, d, jacS, jacA, d->site_xpos+3*idslider,
                         axis, m->site_bodyid[idslider]);
         mj_jacSite(m, d, jac, 0, id);
@@ -1810,21 +1799,10 @@ void mj_transmission(const mjModel* m, mjData* d) {
       // site+refsite: lengths = relative expmap, rows = relative rotational Jacobian
       else {
         int refid = m->actuator_trnid[2*i+1];
-        if (!jacref) jacref = mjSTACKALLOC(d, 3*nv, mjtNum);
-        if (!moment_row) moment_row = mjSTACKALLOC(d, nv, mjtNum);
 
         // relative rotation as expmap in the refsite frame
         mjtNum vec[3];
         mju_subQuat(vec, d->site_xquat+4*id, d->site_xquat+4*refid);
-
-        // relative rotational Jacobian in global frame
-        mj_jacSite(m, d, NULL, jacS, id);
-        mj_jacSite(m, d, NULL, jacref, refid);
-        mju_subFrom(jacS, jacref, 3*nv);
-
-        // if common ancestral dof exists, clear the columns of its parental chain
-        int dofadr_common = commonDofAncestor(m, m->site_bodyid[id], m->site_bodyid[refid]);
-        clearDofAncestorCols(m, jacS, nv, dofadr_common);
 
         // row k: site axis k in global frame, projected on the relative Jacobian; torque and
         // velocity components are in the site frame, matching the ball branch's child frame
@@ -1834,13 +1812,10 @@ void mj_transmission(const mjModel* m, mjData* d) {
           rowadr[outk] = k == 0 ? adr : rowadr[outk-1] + rownnz[outk-1];
           length[outk] = vec[k];
 
-          mjtNum wrench[3] = {d->site_xmat[9*id+k], d->site_xmat[9*id+k+3],
-                              d->site_xmat[9*id+k+6]};
-          mju_mulMatTVec(moment_row, jacS, wrench, 3, nv);
-
-          // sparsity (compress)
-          rownnz[outk] = compressMomentRow(moment+rowadr[outk], colind+rowadr[outk],
-                                           moment_row, nv, 1);
+          const mjtNum* axis = d->site_xmat + 9*id + k;
+          mjtNum wrench[6] = {0, 0, 0, axis[0], axis[3], axis[6]};
+          rownnz[outk] = mj_projectSiteWrench(m, d, id, refid, wrench,
+                                             moment+rowadr[outk], colind+rowadr[outk]);
         }
       }
       break;
@@ -1952,16 +1927,17 @@ void mj_transmission(const mjModel* m, mjData* d) {
                                    jac1p, jac2p, jacdifp, NULL, NULL, NULL, issparse,
                                    /*flg_skipcommon=*/0);
 
-            // project Jacobian along the normal of the contact frame
-            mju_mulMatMat(jac, con->frame, jacdifp, 1, 3, NV);
+            // project along the contact normal, reusing the first point Jacobian
+            mjtNum* normal = jac1p;
+            mju_mulMatMat(normal, con->frame, jacdifp, 1, 3, NV);
 
             // accumulate in moment_exclude
             if (issparse) {
               for (int k=0; k < NV; k++) {
-                moment_exclude[chain[k]] += jac[k];
+                moment_exclude[chain[k]] += normal[k];
               }
             } else {
-              mju_addTo(moment_exclude, jac, nv);
+              mju_addTo(moment_exclude, normal, nv);
             }
           }
         }
