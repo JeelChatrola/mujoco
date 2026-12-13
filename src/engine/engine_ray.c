@@ -1844,25 +1844,14 @@ static inline void ray_updateGeom(const mjModel* m, const mjData* d, int g,
 }
 
 
-// performs multiple ray intersections, compute normals if given
-void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum* vec,
-                 const mjtByte* geomgroup, mjtBool flg_static, int bodyexclude,
-                 int* geomid, mjtNum* dist, mjtNum* normal, int nray, mjtNum cutoff) {
-  if (nray <= 0) {
-    return;
-  }
-
+// collect and order candidate geoms once for all rays from pnt
+mjRayContext mji_prepareRays(const mjModel* m, mjData* d, const mjtNum pnt[3],
+                             const mjtByte* geomgroup, mjtBool flg_static, int bodyexclude,
+                             int nray, mjtNum cutoff) {
   const int ngeom = m->ngeom;
-  if (ngeom == 0) {
-    for (int i=0; i < nray; i++) {
-      dist[i] = -1;
-      if (geomid) geomid[i] = -1;
-      if (normal) mju_zero3(normal+3*i);
-    }
-    return;
+  if (!ngeom) {
+    return (mjRayContext){0};
   }
-
-  mj_markStack(d);
 
   // collect visible unbounded geoms and visible bounded geoms within cutoff
   int* unb_gid = mjSTACKALLOC(d, ngeom, int);
@@ -1959,6 +1948,46 @@ void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum*
     }
   }
 
+  return (mjRayContext){
+    .pnt = pnt, .cx = cx, .cy = cy, .cz = cz,
+    .thresh = thresh, .rpad = rpad_arr, .blk_dmin = blk_dmin,
+    .unb_gid = unb_gid, .bnd_gid = bnd_gid, .nunb = nunb, .nblk = nblk
+  };
+}
+
+
+// intersect a batch of rays with the prepared geom list
+void mji_traceRays(const mjModel* m, const mjData* d, const mjRayContext* rays,
+                   const mjtNum* vec, int* geomid, mjtNum* dist, mjtNum* normal, int nray) {
+  const mjtNum* pnt = rays->pnt;
+  int nunb = rays->nunb;
+  int nblk = rays->nblk;
+  const int* unb_gid = rays->unb_gid;
+  const int* bnd_gid = rays->bnd_gid;
+  const mjtNum* cx = rays->cx;
+  const mjtNum* cy = rays->cy;
+  const mjtNum* cz = rays->cz;
+  const mjtNum* thresh = rays->thresh;
+  const mjtNum* rpad_arr = rays->rpad;
+  const mjtNum* blk_dmin = rays->blk_dmin;
+
+  // A single visible plane needs no nearest-hit reduction or cone tests.
+  if (!nblk && nunb == 1 && m->geom_type[unb_gid[0]] == mjGEOM_PLANE) {
+    int g = unb_gid[0];
+    for (int i=0; i < nray; i++) {
+      const mjtNum* v = vec + 3*i;
+      mjtNum* n = normal ? normal + 3*i : NULL;
+      mjtNum x = -1;
+      if (mju_norm3(v) >= mjMINVAL) {
+        x = ray_plane(d->geom_xpos + 3*g, d->geom_xmat + 9*g, m->geom_size + 3*g, pnt, v, n);
+      }
+      if (n && !(x >= 0)) mju_zero3(n);
+      dist[i] = x >= 0 ? x : -1;
+      if (geomid) geomid[i] = x >= 0 ? g : -1;
+    }
+    return;
+  }
+
   // loop over rays
   for (int i=0; i < nray; i++) {
     const mjtNum* rvec = vec + 3*i;
@@ -1992,7 +2021,7 @@ void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum*
     //   proj = dir[0]*cx[k] + dir[1]*cy[k] + dir[2]*cz[k];
     //   if (proj >= thresh[k] && proj - rpad[k] <= best_w) dispatch(bnd_gid[k]);
     for (int b=0; b < nblk; b++) {
-      if (sorted && best_w < blk_dmin[b]) {
+      if (blk_dmin && best_w < blk_dmin[b]) {
         break;
       }
       int k = 4*b;
@@ -2019,7 +2048,30 @@ void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum*
     dist[i] = rd;
     if (geomid) geomid[i] = best_gid;
   }
-
-  mj_freeStack(d);
 }
 
+
+// performs multiple ray intersections, compute normals if given
+void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum* vec,
+                 const mjtByte* geomgroup, mjtBool flg_static, int bodyexclude,
+                 int* geomid, mjtNum* dist, mjtNum* normal, int nray, mjtNum cutoff) {
+  if (nray <= 0) {
+    return;
+  }
+
+  const int ngeom = m->ngeom;
+  if (ngeom == 0) {
+    for (int i=0; i < nray; i++) {
+      dist[i] = -1;
+      if (geomid) geomid[i] = -1;
+      if (normal) mju_zero3(normal+3*i);
+    }
+    return;
+  }
+
+  mj_markStack(d);
+
+  mjRayContext rays = mji_prepareRays(m, d, pnt, geomgroup, flg_static, bodyexclude, nray, cutoff);
+  mji_traceRays(m, d, &rays, vec, geomid, dist, normal, nray);
+  mj_freeStack(d);
+}

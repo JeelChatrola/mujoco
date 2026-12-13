@@ -907,12 +907,15 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
             }
           }
         } else if (projection == mjPROJ_PERSPECTIVE) {
-          // Bound ray scratch independently of resolution. No geom ids are requested.
+          // Prepare geometry once per image. Bound ray scratch to 28 KiB in double precision.
           const int npixel = width * height;
-          const int batch = mjMIN(npixel, 4096);
+          const int batch = mjMIN(npixel, 512);
           mj_markStack(d);
+          mjRayContext rays = mji_prepareRays(m, d, cam_xpos, NULL, 1, bodyexclude,
+                                              npixel, mjMAXVAL);
           mjtNum* vec = mjSTACKALLOC(d, 3*batch, mjtNum);
-          mjtNum* dist = mjSTACKALLOC(d, batch, mjtNum);
+          int dist_only = dataspec == (1 << mjRAYDATA_DIST);
+          mjtNum* dist = dist_only ? NULL : mjSTACKALLOC(d, batch, mjtNum);
           mjtNum* normals = NULL;
           if (dataspec & (1 << mjRAYDATA_NORMAL)) {
             normals = mjSTACKALLOC(d, 3*batch, mjtNum);
@@ -930,8 +933,12 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
                 row++;
               }
             }
-            mj_multiRay(m, d, cam_xpos, vec, NULL, 1, bodyexclude,
-                        NULL, dist, normals, count, mjMAXVAL);
+            if (dist_only) {
+              mji_traceRays(m, d, &rays, vec, NULL, sensordata, NULL, count);
+              sensordata += count;
+              continue;
+            }
+            mji_traceRays(m, d, &rays, vec, NULL, dist, normals, count);
             for (int j = 0; j < count; j++) {
               sensordata = fillRaydata(sensordata, dataspec, dist[j], cam_xpos,
                                        vec + 3*j, normals ? normals + 3*j : NULL, cam_xpos, cam_z);

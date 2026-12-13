@@ -24,6 +24,24 @@
 extern "C" {
 #endif
 
+// Visible geoms and bounding cones for rays sharing one origin.
+// The origin and arrays on the mjData stack must stay valid until the last query.
+typedef struct {
+  const mjtNum* pnt;
+  const mjtNum *cx, *cy, *cz, *thresh, *rpad, *blk_dmin;
+  const int *unb_gid, *bnd_gid;
+  int nunb, nblk;
+} mjRayContext;
+
+// caller must mark the stack before preparing rays and free it after tracing
+mjRayContext mji_prepareRays(const mjModel* m, mjData* d, const mjtNum pnt[3],
+                             const mjtByte* geomgroup, mjtBool flg_static, int bodyexclude,
+                             int nray, mjtNum cutoff);
+
+// intersect a batch of rays with the prepared geom list
+void mji_traceRays(const mjModel* m, const mjData* d, const mjRayContext* rays,
+                   const mjtNum* vec, int* geomid, mjtNum* dist, mjtNum* normal, int nray);
+
 // intersect multiple rays emanating from a single source, compute normals if given
 //  similar semantics to mj_ray, but vec, normal and dist are arrays
 MJAPI void mj_multiRay(const mjModel* m, mjData* d, const mjtNum pnt[3], const mjtNum* vec,

@@ -2188,7 +2188,7 @@ TEST_F(SensorTest, RangefinderCameraBatches) {
   // A full image of directions, distances and normals would exceed the arena.
   constexpr char xml[] = R"(
   <mujoco>
-    <size memory="320K"/>
+    <size memory="48K"/>
     <worldbody>
       <geom type="plane" size="0 0 .1"/>
       <body pos="0 0 2">
