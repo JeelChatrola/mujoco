@@ -1446,6 +1446,59 @@ TEST_F(SensorTest, ContactStage) {
               ElementsAre(0, 0, 0, 0));
 }
 
+TEST_F(SensorTest, IndexedContactsMatchIndividualSensors) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom name="floor" type="plane" size="1 1 .01"/>
+      <body name="box" pos="0 0 .09">
+        <freejoint/>
+        <geom name="bottom" type="box" size=".1 .1 .1"/>
+        <site name="zone" size=".25"/>
+      </body>
+      <body name="ball" pos=".5 0 .08"><freejoint/><geom size=".1"/></body>
+      <body name="other" pos="0 0 1"><freejoint/><geom size=".1"/></body>
+    </worldbody>
+    <sensor>
+      <touch site="zone"/>
+      <contact geom1="floor" body2="box" data="found force torque" num="5"/>
+      <contact body1="box" geom2="floor" data="found force" reduce="maxforce"/>
+      <contact body1="ball" data="force pos" reduce="netforce"/>
+      <contact body1="other" data="found force"/>
+      <touch site="zone"/>
+      <contact body1="box" data="found dist" num="3"/>
+      <contact geom1="floor" geom2="bottom" data="found pos normal" num="5"/>
+      <contact subtree1="box" data="found"/>
+      <contact geom1="bottom" data="linvel angvel"/>
+      <contact body1="ball" data="found linvel"/>
+    </sensor>
+  </mujoco>)";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  MjDataPtr d = MakeData(m);
+  d->qvel[0] = 1;
+  d->qvel[7] = -1;
+  mj_forward(m.get(), d.get());
+  ASSERT_EQ(d->ncon, 5);
+  EXPECT_GT(d->sensordata[0], 0);
+  EXPECT_EQ(d->sensordata[m->sensor_adr[1]], 4);
+  vector<mjtNum> batched(d->sensordata, d->sensordata + m->nsensordata);
+
+  // Enable just one sensor at a time so every query takes the full scan path.
+  vector<int> stages(m->sensor_needstage, m->sensor_needstage + m->nsensor);
+  for (int i = 0; i < m->nsensor; ++i) m->sensor_needstage[i] = mjSTAGE_NONE;
+  mju_fill(d->sensordata, 42, m->nsensordata);
+  for (int i = 0; i < m->nsensor; ++i) {
+    m->sensor_needstage[i] = stages[i];
+    mj_sensorPos(m.get(), d.get());
+    mj_sensorVel(m.get(), d.get());
+    mj_sensorAcc(m.get(), d.get());
+    m->sensor_needstage[i] = mjSTAGE_NONE;
+  }
+  EXPECT_EQ(vector<mjtNum>(d->sensordata, d->sensordata + m->nsensordata), batched);
+}
+
 TEST_F(SensorTest, ContactVelocity) {
   constexpr char xml[] = R"(
   <mujoco>

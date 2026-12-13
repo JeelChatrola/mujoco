@@ -2121,6 +2121,42 @@ void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum result[6]
 }
 
 
+// Index contact ids by body on the current stack frame. Count each contact only once per body.
+void mj_indexContacts(const mjModel* m, mjData* d, mjContactIndex* index, int skipflex) {
+  int nbody = m->nbody, ncon = d->ncon;
+  int* rowadr = index->rowadr = mjSTACKALLOC(d, nbody+1, int);
+  mju_zeroInt(rowadr, nbody+1);
+
+  // Count incident contacts, then convert counts to row ends.
+  for (int i=0; i < ncon; i++) {
+    const mjContact* con = d->contact+i;
+    if (skipflex && (con->geom[0] < 0 || con->geom[1] < 0)) {
+      continue;
+    }
+    int b1 = mj_contactBodyId(m, con, 0);
+    int b2 = mj_contactBodyId(m, con, 1);
+    rowadr[b1]++;
+    if (b2 != b1) rowadr[b2]++;
+  }
+  for (int b=1; b <= nbody; b++) {
+    rowadr[b] += rowadr[b-1];
+  }
+
+  // Fill backwards to preserve contact order and leave rowadr pointing to row starts.
+  int* conid = index->conid = mjSTACKALLOC(d, rowadr[nbody], int);
+  for (int i=ncon-1; i >= 0; i--) {
+    const mjContact* con = d->contact+i;
+    if (skipflex && (con->geom[0] < 0 || con->geom[1] < 0)) {
+      continue;
+    }
+    int b1 = mj_contactBodyId(m, con, 0);
+    int b2 = mj_contactBodyId(m, con, 1);
+    conid[--rowadr[b1]] = i;
+    if (b2 != b1) conid[--rowadr[b2]] = i;
+  }
+}
+
+
 // get a representative body from a flex contact side
 int mj_flexBody(const mjModel* m, const mjContact* con, int side) {
   int f = con->flex[side];
