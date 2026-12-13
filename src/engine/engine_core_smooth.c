@@ -1567,8 +1567,7 @@ static int compressMomentRow(mjtNum* moment, int* colind, const mjtNum* row, int
 
 // Scratch shared by adhesion actuators within one call to mj_transmission.
 typedef struct {
-  int* first;     // first contact slot for each body
-  int* next;      // next slot on the same body, slot = 2*contact + side
+  mjContactIndex contacts;
   int* marked;
   int* cols;
   int* chain;
@@ -1579,30 +1578,6 @@ typedef struct {
   mjtNum* jacdif;
   mjtNum* normal;
 } mjAdhesionScratch;
-
-
-// Visit contacts in their original order even when both bodies have adhesion actuators.
-static void indexAdhesionContacts(const mjModel* m, mjData* d, mjAdhesionScratch* s) {
-  s->first = mjSTACKALLOC(d, m->nbody, int);
-  s->next = mjSTACKALLOC(d, 2*d->ncon, int);
-  for (int b=0; b < m->nbody; b++) {
-    s->first[b] = -1;
-  }
-  for (int i=d->ncon-1; i >= 0; i--) {
-    const mjContact* con = d->contact+i;
-    if (con->geom[0] < 0 || con->geom[1] < 0) {
-      continue;  // flex
-    }
-    int b1 = m->geom_bodyid[con->geom[0]];
-    int b2 = m->geom_bodyid[con->geom[1]];
-    s->next[2*i] = s->first[b1];
-    s->first[b1] = 2*i;
-    if (b2 != b1) {
-      s->next[2*i+1] = s->first[b2];
-      s->first[b2] = 2*i+1;
-    }
-  }
-}
 
 
 // Accumulate one sparse contact row, recording the union of touched columns.
@@ -1646,7 +1621,7 @@ static int adhesionMoment(const mjModel* m, mjData* d, int body, mjAdhesionScrat
       s->chain = mjSTACKALLOC(d, nv, int);
     }
     if (m->nactuator > 1 && ncon > 1) {
-      indexAdhesionContacts(m, d, s);
+      mj_indexContacts(m, d, &s->contacts, /*skipflex=*/1);
     }
   }
   if (!sparse) {
@@ -1655,10 +1630,12 @@ static int adhesionMoment(const mjModel* m, mjData* d, int body, mjAdhesionScrat
   }
 
   int count = 0, ncol = 0;
-  for (int slot = s->first ? s->first[body] : 0; slot >= 0 && slot < 2*ncon;
-       slot = s->next ? s->next[slot] : slot+2) {
-    const mjContact* con = d->contact + slot/2;
-    if (!s->first) {
+  const int* rowadr = s->contacts.rowadr;
+  int first = rowadr ? rowadr[body] : 0;
+  int end = rowadr ? rowadr[body+1] : ncon;
+  for (int j=first; j < end; j++) {
+    const mjContact* con = d->contact + (rowadr ? s->contacts.conid[j] : j);
+    if (!rowadr) {
       int g1 = con->geom[0], g2 = con->geom[1];
       if (g1 < 0 || g2 < 0 || (m->geom_bodyid[g1] != body && m->geom_bodyid[g2] != body)) {
         continue;

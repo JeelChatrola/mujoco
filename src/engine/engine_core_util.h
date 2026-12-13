@@ -225,6 +225,20 @@ MJAPI int mj_flexVertWeights(const mjModel* m, int f, int v, int* node, mjtNum* 
 // get a representative body from a flex contact side
 int mj_flexBody(const mjModel* m, const mjContact* con, int side);
 
+// return the contact body's id, resolving flex contacts
+static inline int mj_contactBodyId(const mjModel* m, const mjContact* con, int side) {
+  return con->geom[side] >= 0 ? m->geom_bodyid[con->geom[side]] : mj_flexBody(m, con, side);
+}
+
+// Indices of incident contacts in their original order, grouped by body.
+typedef struct {
+  int* rowadr;  // nbody+1
+  int* conid;   // at most 2*ncon
+} mjContactIndex;
+
+// index contact ids by body on the current stack frame
+void mj_indexContacts(const mjModel* m, mjData* d, mjContactIndex* index, int skipflex);
+
 // extract 6D force:torque for one contact, in contact frame
 MJAPI void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum result[6]);
 
