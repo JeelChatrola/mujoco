@@ -453,6 +453,11 @@ void mj_jacSparse(const mjModel* m, const mjData* d,
       ci--;
     }
 
+    // No remaining columns can match a shared ancestor.
+    if (ci < 0 && flg_skipcommon) {
+      break;
+    }
+
     // dof not in chain: skip if shared dofs are excluded, otherwise SHOULD NOT OCCUR
     if (ci < 0 || chain[ci] != da) {
       if (flg_skipcommon) {
@@ -1653,6 +1658,11 @@ void mj_jacDotSparse(const mjModel* m, const mjData* d,
     // find chain index for this dof
     while (ci >= 0 && chain[ci] > da) {
       ci--;
+    }
+
+    // No remaining columns can match a shared ancestor.
+    if (ci < 0 && flg_skipcommon) {
+      break;
     }
 
     // dof not in chain: skip if shared dofs are excluded, otherwise SHOULD NOT OCCUR

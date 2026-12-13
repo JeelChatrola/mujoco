@@ -1286,6 +1286,40 @@ TEST_F(CoreSmoothTest, SpatialTendonSharedAncestorsSpool) {
   mj_deleteData(d);
 }
 
+TEST_F(CoreSmoothTest, TendonDotSizesScratchForTheSegment) {
+  // All moving endpoints share a long trunk. Each straight segment visits two
+  // disjoint slide DOFs. One endpoint sits on a welded child of the slide.
+  string trunk, close, bodies, path;
+  for (int i = 0; i < 80; ++i) {
+    trunk += "<body pos='.02 0 0'><joint armature='.2'/><geom size='.01'/>";
+    close += "</body>";
+  }
+  for (int i = 0; i < 64; ++i) {
+    string id = std::to_string(i);
+    bodies += "<body pos='0 " + id + " 0'><joint type='slide' axis='1 0 0'/>"
+              "<geom size='.01'/><body><site name='s" + id + "'/></body></body>";
+    path += "<site site='s" + id + "'/>";
+  }
+  MjModelPtr m = LoadModelFromString(
+      "<mujoco><option jacobian='sparse'><flag contact='disable'/></option>"
+      "<worldbody>" + trunk + bodies + close + "</worldbody>"
+      "<tendon><spatial>" + path + "</spatial></tendon></mujoco>");
+  ASSERT_THAT(m.get(), NotNull());
+  ASSERT_EQ(m->ten_J_rownnz[0], 64);
+  MjDataPtr d = MakeData(m);
+  for (int i = 80; i < m->nv; ++i) {
+    d->qvel[i] = i % 2 ? .5 : -.5;
+  }
+  mj_forward(m.get(), d.get());
+
+  // Each of the 63 unit segments lengthens with unit second derivative.
+  d->maxuse_stack = 0;
+  EXPECT_MJTNUM_EQ(mj_tendonDot(m.get(), d.get(), 0, d->qvel), 63);
+  EXPECT_EQ(d->pstack, 0);
+  EXPECT_LT(d->maxuse_stack, 1024);
+}
+
+
 TEST_F(CoreSmoothTest, TendonDotZeroLengthSegmentDenseSparseAgree) {
   static constexpr char xml[] = R"(
   <mujoco>
