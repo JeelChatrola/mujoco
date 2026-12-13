@@ -156,6 +156,7 @@ CASES = {
     'humanoid': ('', [(1, 2048)]),
     'arms': ('data', [(1, 8192), (128, 64), (512, 8), (1024, 4)]),
     'pads': ('data', [(1, 8192), (256, 128), (1024, 24), (2048, 12)]),
+    'startup': ('startup', [(n, 1) for n in (1, 256, 1024, 2048, 4096, 8192)]),
     'pyramidal': ('data', [(256, 128), (2048, 12)]),
     'gripper': ('data', [(16, 1024), (256, 96), (1024, 16)]),
     'touch': ('', [(256, 128), (4096, 8)]),
@@ -170,7 +171,7 @@ CASES = {
     'parse': ('parse', [(16, 0), (1024, 0), (8192, 0)]),
     'ortho': ('camera', [(4, 12), (16, 3), (32, 2), (64, 1)]),
     'persp': ('camera', [(4, 24), (16, 12), (32, 8), (64, 4)]),
-    'stack': ('camera', [(256, 2)]),
+    'stack': ('camera', [(32, 8), (256, 2), (1024, 2), (4096, 1)]),
     'plane': ('camera', [(480, 2), (1080, 1)]),
 }
 
@@ -180,7 +181,9 @@ def scene(out, name, n):
         return ROOT / 'test/benchmark/testdata/humanoid.xml'
     if name == 'arms':
         return replicate(ROOT / 'test/engine/testdata/actuation/refsite.xml', out, n)
-    if name in ('pads', 'gripper', 'pyramidal'):
+    if name == 'startup':
+        xml = pads(n, False, 'elliptic').replace('memory="256M"', 'memory="1G"')
+    elif name in ('pads', 'gripper', 'pyramidal'):
         xml = pads(n, name == 'gripper', 'pyramidal' if name == 'pyramidal' else 'elliptic')
     elif name in ('touch', 'contact', 'both'):
         xml = sensors(n, name)
@@ -224,6 +227,8 @@ def measure(args, out):
             model = scene(out, name, n)
             checks = min(32, max(1, steps))
             key = ['key0'] if name in ('pads', 'pyramidal', 'gripper') or mode == 'camera' else []
+            if mode == 'startup':
+                key = ['ctrl0']
             traces = [out / 'base.bin', out / 'candidate.bin']
             measurements = []
             for lib, trace in zip(libs, traces):
@@ -234,7 +239,7 @@ def measure(args, out):
                     subprocess.run(command, env=env, stdout=f, check=True)
                 values = {}
                 if not args.check_only:
-                    if steps:
+                    if steps and mode != 'startup':
                         output = subprocess.check_output(
                             [out / 'rollout', model, str(steps), 'time', *key], env=env, text=True)
                         for k, v in zip(('step_us', 'min_us', 'max_us'), output.split()[-3:]):
@@ -256,7 +261,7 @@ def measure(args, out):
                 x, y = a.get(k, 1), b.get(k, 1)
                 ratio = round(float(x) / float(y), 5) if float(y) else ''
                 writer.writerow([name, n, steps, checks + 4 if steps else 0,
-                                 k, x, y, ratio, digest if k in ('step_us', 'parse_ms', 'checked') else ''])
+                                 k, x, y, ratio, digest if k in ('step_us', 'parse_ms', 'startup_us', 'checked') else ''])
             sys.stdout.flush()
 
 

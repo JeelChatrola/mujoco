@@ -73,9 +73,46 @@ static void Data(const mjModel* m, mjData* d) {
   mj_deleteData(copy);
 }
 
+// Count minor faults during allocation, then include the first step that touches fresh pages.
+static void Startup(const mjModel* m) {
+  if (!m->nkey || !m->nu) std::exit(6);
+  std::vector<double> make, first, total;
+  std::vector<long> faults;
+  for (int i = 0; i < 10; ++i) {
+    struct rusage before, after;
+    if (getrusage(RUSAGE_SELF, &before)) std::exit(5);
+    auto start = Clock::now();
+    mjData* d = mj_makeData(m);
+    auto created = Clock::now();
+    if (getrusage(RUSAGE_SELF, &after)) std::exit(5);
+    auto ready = Clock::now();
+    mju_copy(d->ctrl, m->key_ctrl, m->nu);
+    mj_step(m, d);
+    auto finished = Clock::now();
+    Check(m, d);
+    if (i) {
+      make.push_back(std::chrono::duration<double, std::micro>(created - start).count());
+      first.push_back(std::chrono::duration<double, std::micro>(finished - ready).count());
+      total.push_back(make.back() + first.back());
+      faults.push_back(after.ru_minflt - before.ru_minflt);
+    } else {
+      std::printf("data_bytes=%zu ncon=%d ", size_t(d->nbuffer), d->ncon);
+    }
+    mj_deleteData(d);
+  }
+  std::sort(make.begin(), make.end());
+  std::sort(first.begin(), first.end());
+  std::sort(total.begin(), total.end());
+  std::sort(faults.begin(), faults.end());
+  struct rusage usage;
+  if (getrusage(RUSAGE_SELF, &usage)) std::exit(5);
+  std::printf("create_us=%.6f first_step_us=%.6f startup_us=%.6f minor_faults=%ld peak_rss_kib=%ld\n",
+              make[4], first[4], total[4], faults[4], usage.ru_maxrss);
+}
+
 int main(int argc, char** argv) {
   if (argc != 3) {
-    std::fprintf(stderr, "Usage: data_bench MODEL.xml data|collision|camera|parse|mjb\n");
+    std::fprintf(stderr, "Usage: data_bench MODEL.xml data|collision|camera|parse|mjb|startup\n");
     return 1;
   }
   const char* mode = argv[2];
@@ -89,6 +126,11 @@ int main(int argc, char** argv) {
   if (!m) {
     std::fprintf(stderr, "%s\n", error);
     return 1;
+  }
+  if (!std::strcmp(mode, "startup")) {
+    Startup(m);
+    mj_deleteModel(m);
+    return 0;
   }
   if (!std::strcmp(mode, "mjb")) {
     std::vector<char> buffer(mj_sizeModel(m));

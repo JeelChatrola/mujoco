@@ -61,8 +61,9 @@ static void Trace(const mjModel* m, mjData* d, std::vector<mjtNum>& state) {
 
 int main(int argc, char** argv) {
   bool keyframe = argc == 5 && !std::strcmp(argv[4], "key0");
-  if (argc != 4 && !keyframe) {
-    std::fprintf(stderr, "Usage: rollout MODEL.xml STEPS time|trace [key0]\n");
+  bool controls = argc == 5 && !std::strcmp(argv[4], "ctrl0");
+  if (argc != 4 && !keyframe && !controls) {
+    std::fprintf(stderr, "Usage: rollout MODEL.xml STEPS time|trace [key0|ctrl0]\n");
     return 1;
   }
   const int steps = std::atoi(argv[2]);
@@ -76,16 +77,17 @@ int main(int argc, char** argv) {
   }
   mjData* d = mj_makeData(m);
   std::vector<mjtNum> state(mj_stateSize(m, mjSTATE_INTEGRATION));
-  if (keyframe && !m->nkey) {
+  if ((keyframe || controls) && !m->nkey) {
     std::fprintf(stderr, "%s has no keyframe\n", argv[1]);
     mj_deleteData(d);
     mj_deleteModel(m);
     return 1;
   }
   if (keyframe) mj_resetDataKeyframe(m, d, 0);
+  if (controls) mju_copy(d->ctrl, m->key_ctrl, m->nu);
   // The Crazyflie hover thrust and small, nonzero torque commands. Other
   // site-actuator models get the same deterministic range of control inputs.
-  for (int i = 0; !keyframe && i < m->nu; ++i) {
+  for (int i = 0; !keyframe && !controls && i < m->nu; ++i) {
     const char* name = mj_id2name(m, mjOBJ_ACTUATOR, i);
     d->ctrl[i] = name && !std::strncmp(name, "body_thrust", 11)
                      ? 0.26487 : 0.05 * std::sin(1.25 + i);
