@@ -3096,10 +3096,15 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
   int* bfid = mjSTACKALLOC(d, nbodyflex, int);
   mjtByte* active = mjSTACKALLOC(d, nbodyflex, mjtByte);
   int ncollide = 0, nactive = 0, nawake = 0, has_mocap = 0, has_asleep = 0;
+  int types = 0, affinities = 0;
   for (int i=1; i < nbodyflex; i++) {
-    if (!collidable(m, i) || (i < nbody && skip_sap[i])) {
+    int type = i < nbody ? m->body_contype[i] : m->flex_contype[i-nbody];
+    int affinity = i < nbody ? m->body_conaffinity[i] : m->flex_conaffinity[i-nbody];
+    if (!(type | affinity) || (i < nbody && skip_sap[i])) {
       continue;
     }
+    types |= type;
+    affinities |= affinity;
     int is_awake = hasAwakeDofs(m, d, i, sleep_filter);
     int is_mocap = (i < nbody && m->body_treeid[i] < 0 && m->body_weldid[i] != 0);
     if (sleep_filter && i < nbody && d->body_awake[i] == mjS_ASLEEP) {
@@ -3114,7 +3119,9 @@ static int mj_broadphase(const mjModel* m, mjData* d, mjPacked32* bfpair, int ma
     has_mocap |= is_mocap;
   }
 
-  if (ncollide > 1 && (nawake > 0 || (has_mocap && has_asleep))) {
+  // If no type bit matches any affinity, pairCollidable would reject every SAP
+  // overlap. Always-colliding bodies and explicit geom pairs are handled separately.
+  if ((types & affinities) && ncollide > 1 && (nawake > 0 || (has_mocap && has_asleep))) {
     // construct SAP projection frame and primary sweep axis
     mjSAPFrame sap_frame;
     int sap_axis = makeSAPFrame(m, d, &sap_frame, has_filter);
