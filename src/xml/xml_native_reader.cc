@@ -39,6 +39,7 @@
 #include "engine/engine_util_misc.h"
 #include "user/user_api.h"
 #include "user/user_flexcomp.h"
+#include "user/user_model.h"
 #include "user/user_objects.h"
 #include "user/user_util.h"
 #include "xml/xml_base.h"
@@ -2121,6 +2122,16 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
       // parse subtree
       Body(elem, subtree, pframe, vfs);
 
+      // When no elements outside the tree reference it, only the final attachment
+      // needs to rebuild the model's global lists and name maps.
+      mjCModel* model = static_cast<mjCModel*>(spec->element);
+      bool tree_only = model->Skins().empty() && model->Flexes().empty() &&
+                       model->Pairs().empty() && model->Excludes().empty() &&
+                       model->Equalities().empty() && model->Tendons().empty() &&
+                       model->Actuators().empty() && model->Sensors().empty() &&
+                       model->Tuples().empty() && model->Keys().empty() &&
+                       model->Plugins().empty() && model->ActivePlugins().empty();
+
       // update pframe and attach
       for (int i = 0; i < count; i++) {
         // overwrite orientation to increase precision
@@ -2141,10 +2152,18 @@ void mjXReader::Body(XMLElement* section, mjsBody* body, mjsFrame* frame, const 
         UpdateString(suffix, count, i);
 
         // attach to parent, inside the enclosing frame
-        if (!mjs_attach(frame ? frame->element : body->element,
-                        pframe->element,
-                        /*prefix=*/"",
-                        suffix.c_str())) {
+        if (tree_only && i + 1 < count) {
+          model->suffix = suffix;
+          mjCBody* parent = static_cast<mjCBody*>(body->element);
+          mjsFrame* copy = parent->CopyFrame(*static_cast<mjCFrame*>(pframe->element));
+          model->suffix.clear();
+          if (frame && mjs_setFrame(copy->element, frame)) {
+            throw mjXError(elem, "%s", stripError(mjs_getError(spec)));
+          }
+        } else if (!mjs_attach(frame ? frame->element : body->element,
+                               pframe->element,
+                               /*prefix=*/"",
+                               suffix.c_str())) {
           throw mjXError(elem, "%s", stripError(mjs_getError(spec)));
         }
       }
