@@ -105,6 +105,62 @@ TEST_F(SensorTest, DisableSensors) {
   EXPECT_EQ(data->time, data->sensordata[0]);
 }
 
+// --------------------- test joint and tendon limit sensors -------------------
+
+TEST_F(SensorTest, LimitSensorsWithContacts) {
+  constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <geom type="plane" size="0 0 .1"/>
+      <body pos="0 0 .09">
+        <joint name="slide" type="slide" axis="1 0 0" range="-.1 .1" frictionloss=".1"/>
+        <geom size=".1"/>
+      </body>
+    </worldbody>
+    <tendon>
+      <fixed name="fixed" range="-.2 .2">
+        <joint joint="slide" coef="-2"/>
+      </fixed>
+    </tendon>
+    <sensor>
+      <jointlimitpos joint="slide"/>
+      <jointlimitvel joint="slide"/>
+      <jointlimitfrc joint="slide"/>
+      <tendonlimitpos tendon="fixed"/>
+      <tendonlimitvel tendon="fixed"/>
+      <tendonlimitfrc tendon="fixed"/>
+    </sensor>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr model = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(model, NotNull()) << error;
+  MjDataPtr data = MakeData(model);
+
+  // Both limits are active, between the friction and contact rows.
+  data->qpos[0] = -.125;
+  data->qvel[0] = -1;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->nf, 1);
+  ASSERT_EQ(data->nl, 2);
+  ASSERT_GT(data->nefc, data->nf + data->nl);
+  for (int i = 0; i < 2; ++i) {
+    int row = data->nf + i;
+    EXPECT_EQ(data->sensordata[3*i], data->efc_pos[row] - data->efc_margin[row]);
+    EXPECT_EQ(data->sensordata[3*i+1], data->efc_vel[row]);
+    EXPECT_EQ(data->sensordata[3*i+2], data->efc_force[row]);
+  }
+
+  // When neither limit is active, all six readings should return to zero.
+  data->qpos[0] = 0;
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->nl, 0);
+  ASSERT_GT(data->nefc, data->nf);
+  for (int i = 0; i < model->nsensordata; ++i) {
+    EXPECT_EQ(data->sensordata[i], 0);
+  }
+}
+
 // --------------------- test relative frame sensors  --------------------------
 
 using RelativeFrameSensorTest = MujocoTest;
