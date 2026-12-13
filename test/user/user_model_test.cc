@@ -251,6 +251,72 @@ TEST_F(UserModelTest, FixedTendonSparsity) {
   EXPECT_THAT(std::vector<int>(colind, colind + 3), ElementsAre(0, 1, 2));
 }
 
+TEST_F(UserModelTest, TendonMomentRowsAcrossSharedBranches) {
+  static constexpr char xml[] = R"(
+  <mujoco>
+    <worldbody>
+      <site name="anchor"/>
+      <body pos="0 0 1">
+        <joint name="root"/>
+        <geom size=".1"/>
+        <site name="base"/>
+        <body pos="1 0 0">
+          <joint type="ball"/>
+          <geom size=".1"/>
+          <body pos="1 0 0">
+            <joint name="left"/>
+            <geom size=".1"/>
+            <site name="tip"/>
+            <body pos="0 1 0">
+              <site name="fixed"/>
+            </body>
+          </body>
+        </body>
+        <body pos="0 1 0">
+          <joint name="right"/>
+          <geom size=".1"/>
+          <site name="end"/>
+        </body>
+      </body>
+    </worldbody>
+    <tendon>
+      <spatial name="branch">
+        <site site="tip"/><site site="end"/><site site="fixed"/>
+      </spatial>
+      <fixed name="joint">
+        <joint joint="right" coef="1"/><joint joint="root" coef="-1"/>
+      </fixed>
+      <spatial name="full">
+        <site site="anchor"/><site site="tip"/><site site="fixed"/>
+      </spatial>
+      <spatial name="empty">
+        <site site="tip"/><site site="fixed"/>
+      </spatial>
+    </tendon>
+    <actuator>
+      <motor tendon="branch"/>
+      <motor tendon="joint" armature=".1"/>
+      <motor tendon="full"/>
+      <motor tendon="branch"/>
+      <motor tendon="empty"/>
+    </actuator>
+  </mujoco>
+  )";
+  char error[1024];
+  MjModelPtr m = LoadModelFromString(xml, error, sizeof(error));
+  ASSERT_THAT(m.get(), NotNull()) << error;
+  EXPECT_EQ(m->nJten, 12);
+  EXPECT_EQ(m->nJmom, 17);
+  EXPECT_THAT(std::vector<int>(m->ten_J_rownnz, m->ten_J_rownnz + 4), ElementsAre(5, 2, 5, 0));
+  EXPECT_THAT(std::vector<int>(m->ten_J_colind, m->ten_J_colind + 12),
+              ElementsAre(1, 2, 3, 4, 5, 0, 5, 0, 1, 2, 3, 4));
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  EXPECT_THAT(std::vector<int>(d->moment_rownnz, d->moment_rownnz + 5),
+              ElementsAre(5, 2, 5, 5, 0));
+}
+
+
 TEST_F(UserModelTest, TendonType) {
   static constexpr char xml[] = R"(
   <mujoco>

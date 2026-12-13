@@ -1111,13 +1111,15 @@ void mjCModel::CopyFromSpec() {
 }
 
 
-// compute sparse matrix sizes
-void mjCModel::ComputeSparseSizes() {
+// Compute sparse matrix sizes. Retain the tendon row widths for actuator moment allocation.
+std::vector<int> mjCModel::ComputeSparseSizes() {
+  std::vector<int> tendon_rownnz(tendons_.size(), 0);
+
   // no dofs, quick return
   if (nv == 0) {
     nM = nD = nB = nC = 0;
     nJten             = 0;
-    return;
+    return tendon_rownnz;
   }
 
   // 0. allocate local index vectors
@@ -1210,18 +1212,15 @@ void mjCModel::ComputeSparseSizes() {
 
   // tendon-armature-based demotion, including the armature of actuators on the tendon
   std::vector<bool> tendon_has_armature(tendons_.size(), false);
-  for (std::size_t t = 0; t < tendons_.size(); t++) {
-    const auto* tendon   = tendons_[t];
-    bool        armature = tendon->armature > 0;
-    for (const auto* actuator : actuators_) {
-      if (actuator->trntype == mjTRN_TENDON &&
-          actuator->trnid[0] == tendon->id &&
-          actuator->armature != 0) {
-        armature = true;
-      }
+  for (const auto* actuator : actuators_) {
+    if (actuator->trntype == mjTRN_TENDON && actuator->armature != 0) {
+      tendon_has_armature[actuator->trnid[0]] = true;
     }
-    tendon_has_armature[t] = armature;
-    if (armature) {
+  }
+  for (std::size_t t = 0; t < tendons_.size(); t++) {
+    const auto* tendon = tendons_[t];
+    if (tendon->armature > 0) { tendon_has_armature[t] = true; }
+    if (tendon_has_armature[t]) {
       for (const auto* wrap : tendon->path) {
         int bodyId = GetBodyIdFromWrap(wrap);
         if (bodyId != -1) { body_simple_pre[bodyId] = 0; }
@@ -1258,17 +1257,26 @@ void mjCModel::ComputeSparseSizes() {
   nC = nOD + nv;
 
   nJten = 0;
-  if (nv > 0) {
-    std::vector<bool> dof_bitmap(nv, false);
-    for (std::size_t t = 0; t < tendons_.size(); t++) {
+  if (!tendons_.empty()) {
+    // Reuse the two work arrays. A tendon index marks visits, so short rows never
+    // require clearing or counting a bitmap of every dof in the model.
+    auto& body_seen = body_lastdof_map;
+    auto& dof_seen = dof_simplenum_pre;
+    std::fill(body_seen.begin(), body_seen.end(), -1);
+    std::fill(dof_seen.begin(), dof_seen.end(), -1);
+    for (int t = 0; t < ntendon; t++) {
       const auto* tendon = tendons_[t];
-      std::fill(dof_bitmap.begin(), dof_bitmap.end(), false);
-      int nnz = 0;
+      int nnz = 0, max_dof = -1;
+      auto add_dof = [&](int dof) {
+        dof_seen[dof] = t;
+        max_dof = std::max(max_dof, dof);
+        nnz++;
+      };
       if (tendon->Type() == mjTENDON_FIXED) {
+        // Fixed paths have already been checked for repeated joints.
         for (const auto* wrap : tendon->path) {
-          dof_bitmap[static_cast<const mjCJoint*>(wrap->obj)->dofadr_] = true;
+          add_dof(static_cast<const mjCJoint*>(wrap->obj)->dofadr_);
         }
-        nnz = tendon->path.size();
       } else {
         // find lowest common ancestor of all wrap object bodies
         int lca = -1;
@@ -1292,27 +1300,27 @@ void mjCModel::ComputeSparseSizes() {
 
         for (const auto* wrap : tendon->path) {
           int bodyid = GetBodyIdFromWrap(wrap);
-          if (bodyid > lca) {
-            mjCBody* b = bodies_[bodyid];
-            while (b && b->id > lca) {
-              for (const auto* jnt : b->joints) {
-                for (int k = 0; k < jnt->nv(); k++) { dof_bitmap[jnt->dofadr_ + k] = true; }
-              }
-              b = b->GetParent();
+          // A previously visited body has already contributed all its ancestors.
+          while (bodyid > lca && body_seen[bodyid] != t) {
+            body_seen[bodyid] = t;
+            const mjCBody* body = bodies_[bodyid];
+            for (const auto* jnt : body->joints) {
+              for (int k = 0; k < jnt->nv(); k++) { add_dof(jnt->dofadr_ + k); }
             }
+            bodyid = body->parent->id;
           }
         }
-        for (int j = 0; j < nv; j++) { nnz += dof_bitmap[j]; }
       }
+      tendon_rownnz[t] = nnz;
       nJten += nnz;
 
       // warn if tendon armature spans multiple kinematic branches or trees (cross-branch inertia
       // coupling is not represented in the sparse mass matrix)
       if (tendon_has_armature[t] && nnz > 1) {
-        int max_dof = nv - 1;
-        while (max_dof >= 0 && !dof_bitmap[max_dof]) { max_dof--; }
         int on_chain = 0;
-        for (int d = max_dof; d >= 0; d = dof_parentid_pre[d]) { on_chain += dof_bitmap[d]; }
+        for (int d = max_dof; d >= 0 && on_chain < nnz; d = dof_parentid_pre[d]) {
+          on_chain += dof_seen[d] == t;
+        }
         if (on_chain < nnz) {
           AddWarning("tendon '" +
                          tendon->name +
@@ -1325,6 +1333,7 @@ void mjCModel::ComputeSparseSizes() {
       }
     }
   }
+  return tendon_rownnz;
 }
 
 
@@ -3242,43 +3251,8 @@ void mjCModel::CopyPlugins(mjModel* m) {
 }
 
 
-// compute number of dofs for a given tendon
-int mjCModel::CountTendonDofs(const mjModel* m, int id) {
-  std::vector<bool> dof_used(m->nv, false);
-
-  int nv  = m->nv;
-  int adr = m->tendon_adr[id];
-  int num = m->tendon_num[id];
-
-  if (m->tendon_type[id] == mjTENDON_FIXED) { return num; }
-
-  // find lowest common ancestor of all wrap object bodies
-  int lca = -1;
-  for (int j = 0; j < num; j++) {
-    int bodyid = mj_wrapBodyId(m, adr + j);
-    if (bodyid >= 0) { lca = lca < 0 ? bodyid : mj_bodyLCA(m, lca, bodyid); }
-  }
-  if (lca < 0) { lca = 0; }
-
-  for (int j = 0; j < num; j++) {
-    int bodyid = mj_wrapBodyId(m, adr + j);
-    if (bodyid > lca) {
-      int bid = bodyid;
-      while (bid > lca) {
-        int bdofadr = m->body_dofadr[bid];
-        int bdofnum = m->body_dofnum[bid];
-        for (int k = 0; k < bdofnum; k++) { dof_used[bdofadr + k] = true; }
-        bid = m->body_parentid[bid];
-      }
-    }
-  }
-
-  int count = 0;
-  for (int j = 0; j < nv; j++) { count += dof_used[j]; }
-  return count;
-}
-
-mjtSize mjCModel::CountNJmom(const mjModel* m) {
+// Use the same row widths for the tendon Jacobian and each actuator on the tendon.
+mjtSize mjCModel::CountNJmom(const mjModel* m, const std::vector<int>& tendon_rownnz) {
   int nactuator = m->nactuator;
   int nadhesion = 0;
 
@@ -3312,7 +3286,7 @@ mjtSize mjCModel::CountNJmom(const mjModel* m) {
       } break;
 
       case mjTRN_TENDON:
-        count += CountTendonDofs(m, id);
+        count += tendon_rownnz[id];
         break;
 
       case mjTRN_SO3:
@@ -4298,16 +4272,14 @@ mjtByte mjCModel::SimpleBodyLevel(const mjCBody* pb) {
 void mjCModel::FinalizeSimple(mjModel* m) {
   // demote bodies affected by inertia-bearing tendon to non-simple, the armature of actuators on
   // the tendon included, as in ComputeSparseSizes
-  for (int i = 0; i < ntendon; i++) {
-    bool armature = m->tendon_armature[i] != 0;
-    for (int k = 0; k < nactuator; k++) {
-      if (m->actuator_trntype[k] == mjTRN_TENDON &&
-          m->actuator_trnid[2 * k] == i &&
-          m->actuator_armature[k] != 0) {
-        armature = true;
-      }
+  std::vector<bool> actuator_armature(ntendon, false);
+  for (int k = 0; k < nactuator; k++) {
+    if (m->actuator_trntype[k] == mjTRN_TENDON && m->actuator_armature[k] != 0) {
+      actuator_armature[m->actuator_trnid[2 * k]] = true;
     }
-    if (!armature) { continue; }
+  }
+  for (int i = 0; i < ntendon; i++) {
+    if (!m->tendon_armature[i] && !actuator_armature[i]) { continue; }
     int adr = m->tendon_adr[i];
     int num = m->tendon_num[i];
     for (int j = adr; j < adr + num; j++) {
@@ -6865,7 +6837,7 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   SaveDofOffsets(/*computesize=*/false);  // Populate jnt->dofadr_
 
   // compute sparse matrix sizes
-  ComputeSparseSizes();
+  const std::vector<int> tendon_rownnz = ComputeSparseSizes();
 
   // set nmocap and body.mocapid
   for (mjCBody* body : bodies_) {
@@ -7042,7 +7014,7 @@ void mjCModel::TryCompile(mjModel*& m, mjData*& d, const mjVFS* vfs) {
   }
 
   // Adhesion moment capacity depends on the maximum contact storage in the arena.
-  m->nJmom = nJmom = CountNJmom(m);
+  m->nJmom = nJmom = CountNJmom(m, tendon_rownnz);
 
   // sparsity structures
   {
