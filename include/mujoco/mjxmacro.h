@@ -1075,7 +1075,10 @@
     X( B_colind,             0,          0,          mjSC_IN,    0          ) \
     X( M_rownnz,             0,          0,          mjSC_IN,    0          ) \
     X( M_rowadr,             0,          0,          mjSC_IN,    0          ) \
-    X( M_colind,             0,          0,          mjSC_IN,    0          )
+    X( M_colind,             0,          0,          mjSC_IN,    0          ) \
+    X( D_rowadr,             0,          0,          mjSC_IN,    0          ) \
+    X( D_diag,               0,          0,          mjSC_IN,    0          ) \
+    X( D_colind,             0,          0,          mjSC_IN,    0          )
 
 // mjModel scalars which mj_setConst writes
 #define MJSETCONST_SCALARS \

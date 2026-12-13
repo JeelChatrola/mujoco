@@ -24,6 +24,7 @@
 #include "engine/engine_core_util.h"
 #include "engine/engine_memory.h"
 #include "engine/engine_metric.h"
+#include "engine/engine_simd.h"
 #include "engine/engine_sleep.h"
 #include "engine/engine_sort.h"
 #include "engine/engine_util_blas.h"
@@ -1360,6 +1361,43 @@ static void solveInertiaRow(const mjModel* m, const mjData* d, mjtNum* x, Inerti
 }
 
 
+// For short trees, keep the contiguous solves and vectorized dot products.
+static inline int useInertiaChain(int size, int depth) {
+  return size >= 16 && depth <= size/2;
+}
+
+
+// A body Jacobian or joint basis vector is supported on the ancestor chain.
+// L^-T cannot propagate outside that chain. L^-1 can, but its other outputs
+// do not enter the quadratic form. D stores the chain up to its diagonal.
+static mjtNum chainInertia(const mjModel* m, const mjData* d, mjtNum* tmp,
+                           const mjtNum* jac, int last) {
+  int width = m->D_diag[last] + 1;
+  const int* chain = m->D_colind + m->D_rowadr[last];
+  for (int k=0; k < width; k++) {
+    tmp[chain[k]] = jac ? jac[k] : (k == width-1);
+  }
+  mj_solveLD(tmp, d->qLD, d->qLDiagInv, width, 1, m->M_rownnz, m->M_rowadr, m->M_colind, chain);
+  if (!jac) {
+    return tmp[last];
+  }
+
+  // Keep exactly the column grouping and scalar tail of a full-width mju_dot.
+  int end = m->nv & ~3;
+  mjtNum sum[4] = {0}, tail = 0;
+  for (int k=0; k < width; k++) {
+    int col = chain[k];
+    mjtNum product = jac[k] * tmp[col];
+    if (col < end) {
+      sum[col % 4] += product;
+    } else {
+      tail += product;
+    }
+  }
+  return v4_sum(v4_load(sum)) + tail;
+}
+
+
 // J * inv(M) * J' or norm(inv(M) * J') for a single sparse Jacobian row
 static mjtNum sparseInertia(const mjModel* m, const mjData* d, mjtNum* jac, mjtNum* tmp,
                             const mjtNum* values, const int* colind, int adr, int nnz, int norm) {
@@ -1388,8 +1426,22 @@ static mjtNum sparseInertia(const mjModel* m, const mjData* d, mjtNum* jac, mjtN
 static void setInertia0(mjModel* m, mjData* d) {
   int nv = m->nv;
   mj_markStack(d);
-  mjtNum* jac = mjSTACKALLOC(d, 6*nv, mjtNum);
-  mjtNum* tmp = mjSTACKALLOC(d, m->ntree == 1 ? 6*nv : nv, mjtNum);
+  // A single tree of short chains needs only six packed rows and one solve vector.
+  // Keep room for the full-width actuator, flex and tendon rows below.
+  int jacwidth = nv;
+  int full = (m->ntree == 1);
+  if (full && nv >= 16) {
+    int depth = 0;
+    for (int i=0; i < nv; i++) {
+      depth = mjMAX(depth, m->D_diag[i]+1);
+    }
+    if (useInertiaChain(nv, depth)) {
+      jacwidth = depth;
+      full = 0;
+    }
+  }
+  mjtNum* jac = mjSTACKALLOC(d, mjMAX(nv, 6*jacwidth), mjtNum);
+  mjtNum* tmp = mjSTACKALLOC(d, full ? 6*nv : nv, mjtNum);
 
   // compute dof_M0 for CRB algorithm
   mj_setM0(m, d);
@@ -1419,7 +1471,17 @@ static void setInertia0(mjModel* m, mjData* d) {
     // general body: only the diagonal of J*inv(M)*J' is needed
     else {
       mjtNum diag[6];
-      if (m->ntree == 1) {
+      int tree = m->body_treeid[i];
+      int weld = m->body_weldid[i];
+      int last = m->body_dofadr[weld] + m->body_dofnum[weld] - 1;
+      int depth = m->D_diag[last] + 1;
+      if (useInertiaChain(m->tree_dofnum[tree], depth)) {
+        const int* chain = m->D_colind + m->D_rowadr[last];
+        mj_jacSparse(m, d, jac, jac+3*depth, d->xipos+3*i, i, depth, chain, /*flg_skipcommon=*/0);
+        for (int j=0; j < 6; j++) {
+          diag[j] = chainInertia(m, d, tmp, jac+j*depth, last);
+        }
+      } else if (m->ntree == 1) {
         // All columns belong to this tree: solve all six rows together.
         mj_jacBodyCom(m, d, jac, jac+3*nv, i);
         mj_solveM(m, d, tmp, jac, 6);
@@ -1427,7 +1489,6 @@ static void setInertia0(mjModel* m, mjData* d) {
           diag[j] = mju_dot(jac+j*nv, tmp+j*nv, nv);
         }
       } else {
-        int tree = m->body_treeid[i];
         InertiaRange range = inertiaRange(m, tree, tree);
         int width = range.width;
         mj_jacSparse(m, d, jac, jac+3*width, d->xipos+3*i, i, width,
@@ -1475,6 +1536,10 @@ static void setInertia0(mjModel* m, mjData* d) {
       InertiaRange range = inertiaRange(m, tree, tree);
       mjtNum diag[6];
       for (int j=0; j < dnum; j++) {
+        if (useInertiaChain(range.count, m->D_diag[id+j]+1)) {
+          diag[j] = chainInertia(m, d, tmp, NULL, id+j);
+          continue;
+        }
         mju_zero(tmp + range.first, range.count);
         tmp[id+j] = 1;
         solveInertiaRow(m, d, tmp, range);
