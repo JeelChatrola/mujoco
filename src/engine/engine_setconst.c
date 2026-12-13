@@ -1339,6 +1339,27 @@ static inline int useInertiaChain(int size, int depth) {
 }
 
 
+// Keep the SIMD grouping and scalar tail of a full-width mju_dot, including
+// when the selected entries come from non-adjacent trees.
+typedef struct {
+  mjtNum lane[4], tail;
+} InertiaSum;
+
+
+static inline void addInertia(InertiaSum* sum, int nv, int col, mjtNum product) {
+  if (col < (nv & ~3)) {
+    sum->lane[col % 4] += product;
+  } else {
+    sum->tail += product;
+  }
+}
+
+
+static inline mjtNum totalInertia(const InertiaSum* sum) {
+  return v4_sum(v4_load(sum->lane)) + sum->tail;
+}
+
+
 // A body Jacobian or joint basis vector is supported on the ancestor chain.
 // L^-T cannot propagate outside that chain. L^-1 can, but its other outputs
 // do not enter the quadratic form. D stores the chain up to its diagonal.
@@ -1354,19 +1375,43 @@ static mjtNum chainInertia(const mjModel* m, const mjData* d, mjtNum* tmp,
     return tmp[last];
   }
 
-  // Keep exactly the column grouping and scalar tail of a full-width mju_dot.
-  int end = m->nv & ~3;
-  mjtNum sum[4] = {0}, tail = 0;
+  InertiaSum sum = {0};
   for (int k=0; k < width; k++) {
-    int col = chain[k];
-    mjtNum product = jac[k] * tmp[col];
-    if (col < end) {
-      sum[col % 4] += product;
+    addInertia(&sum, m->nv, chain[k], jac[k] * tmp[chain[k]]);
+  }
+  return totalInertia(&sum);
+}
+
+
+// Solve one independent block at a time. The complete solution within each
+// touched tree enters a norm, but only the supplied columns enter J*inv(M)*J'.
+static mjtNum spanningInertia(const mjModel* m, const mjData* d, mjtNum* tmp,
+                              const mjtNum* values, const int* colind, int adr, int nnz, int norm) {
+  InertiaSum sum = {0};
+  int end = adr + nnz;
+  while (adr < end) {
+    int tree = m->dof_treeid[colind[adr]];
+    InertiaRange range = inertiaRange(m, tree, tree);
+    int limit = range.first + range.count;
+    mju_zero(tmp + range.first, range.count);
+    int start = adr;
+    do {
+      tmp[colind[adr]] = values[adr];
+      adr++;
+    } while (adr < end && colind[adr] < limit);
+    solveInertiaRow(m, d, tmp, range);
+    if (norm) {
+      for (int k=range.first; k < limit; k++) {
+        addInertia(&sum, m->nv, k, tmp[k] * tmp[k]);
+      }
     } else {
-      tail += product;
+      for (int k=start; k < adr; k++) {
+        addInertia(&sum, m->nv, colind[k], values[k] * tmp[colind[k]]);
+      }
     }
   }
-  return v4_sum(v4_load(sum)) + tail;
+  mjtNum result = totalInertia(&sum);
+  return norm ? mju_sqrt(result) : result;
 }
 
 
@@ -1378,8 +1423,12 @@ static mjtNum sparseInertia(const mjModel* m, const mjData* d, mjtNum* jac, mjtN
   }
 
   // sparse columns are sorted; tendon and reference-site rows may span several trees
-  InertiaRange range = inertiaRange(m, m->dof_treeid[colind[adr]],
-                                   m->dof_treeid[colind[adr+nnz-1]]);
+  int first = m->dof_treeid[colind[adr]];
+  int last = m->dof_treeid[colind[adr+nnz-1]];
+  InertiaRange range = inertiaRange(m, first, last);
+  if (last-first >= 2 && nnz <= range.count/4) {
+    return spanningInertia(m, d, tmp, values, colind, adr, nnz, norm);
+  }
   mjtNum* row = norm ? tmp : jac;
   mju_zero(row + range.offset, range.width);
   for (int i=adr; i < adr+nnz; i++) {
