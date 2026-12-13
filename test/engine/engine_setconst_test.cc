@@ -1059,6 +1059,56 @@ TEST_F(SetConstTest, InertiaAcrossIndependentTrees) {
   }
 }
 
+TEST_F(SetConstTest, InertiaAcrossSiblingBranches) {
+  // Include a ball joint and a welded tip on each branch. Vary the number
+  // of trailing columns to exercise every scalar tail of a dense dot product.
+  for (int tail = 0; tail < 4; ++tail) {
+    string branches, extra;
+    for (int i = 0; i < 10; ++i) {
+      branches += "<body pos='.1 " + std::to_string(i) +
+                  " .2'><joint type='ball'/><geom/>"
+                  "<body pos='0 .1 .2'><geom/></body></body>";
+    }
+    for (int i = 0; i < tail; ++i) {
+      extra += "<body><joint axis='1 2 3'/><geom/></body>";
+    }
+    MjModelPtr m = LoadModelFromString(
+        "<mujoco><default><geom size='.1' pos='.03 .04 .05' mass='.2' "
+        "contype='0' conaffinity='0'/><joint armature='.01'/></default>"
+        "<worldbody><body><freejoint/><geom/>" + branches + extra +
+        "</body></worldbody></mujoco>");
+    ASSERT_THAT(m.get(), NotNull());
+    MjDataPtr d = MakeData(m);
+    mj_forward(m.get(), d.get());
+    int nv = m->nv;
+    std::vector<mjtNum> jac(6 * nv), tmp(6 * nv);
+    for (int b = 1; b < m->nbody; ++b) {
+      mj_jacBodyCom(m.get(), d.get(), jac.data(), jac.data() + 3 * nv, b);
+      mj_solveM(m.get(), d.get(), tmp.data(), jac.data(), 6);
+      mjtNum diag[6];
+      for (int j = 0; j < 6; ++j) {
+        diag[j] = mju_dot(jac.data() + j*nv, tmp.data() + j*nv, nv);
+      }
+      EXPECT_EQ(m->body_invweight0[2 * b], (diag[0] + diag[1] + diag[2]) / 3);
+      EXPECT_EQ(m->body_invweight0[2 * b + 1], (diag[3] + diag[4] + diag[5]) / 3);
+    }
+    for (int i = 0; i < nv;) {
+      int width = i < 36 ? 3 : 1;
+      mjtNum sum = 0;
+      for (int j = i; j < i + width; ++j) {
+        mju_zero(jac.data(), nv);
+        jac[j] = 1;
+        mj_solveM(m.get(), d.get(), tmp.data(), jac.data(), 1);
+        sum += tmp[j];
+      }
+      for (int j = i; j < i + width; ++j) {
+        EXPECT_EQ(m->dof_invweight0[j], sum / width);
+      }
+      i += width;
+    }
+  }
+}
+
 TEST_F(SetConstTest, DampRatioInertia) {
   constexpr char xml[] = R"(
   <mujoco>
