@@ -156,6 +156,7 @@ CASES = {
     'humanoid': ('', [(1, 2048)]),
     'arms': ('data', [(1, 8192), (128, 64), (512, 8), (1024, 4)]),
     'pads': ('data', [(1, 8192), (256, 128), (1024, 24), (2048, 12)]),
+    'pads-64m': ('data', [(1, 8192), (1024, 24), (2048, 12), (3072, 8)]),
     'startup': ('startup', [(n, 1) for n in (1, 256, 1024, 2048, 4096, 8192)]),
     'pyramidal': ('data', [(256, 128), (2048, 12)]),
     'gripper': ('data', [(16, 1024), (256, 96), (1024, 16)]),
@@ -183,6 +184,8 @@ def scene(out, name, n):
         return replicate(ROOT / 'test/engine/testdata/actuation/refsite.xml', out, n)
     if name == 'startup':
         xml = pads(n, False, 'elliptic').replace('memory="256M"', 'memory="1G"')
+    elif name == 'pads-64m':
+        xml = pads(n, False, 'elliptic').replace('memory="256M"', 'memory="64M"')
     elif name in ('pads', 'gripper', 'pyramidal'):
         xml = pads(n, name == 'gripper', 'pyramidal' if name == 'pyramidal' else 'elliptic')
     elif name in ('touch', 'contact', 'both'):
@@ -226,7 +229,7 @@ def measure(args, out):
             print(f'Checking {name} {n}', file=sys.stderr, flush=True)
             model = scene(out, name, n)
             checks = min(32, max(1, steps))
-            key = ['key0'] if name in ('pads', 'pyramidal', 'gripper') or mode == 'camera' else []
+            key = ['key0'] if name in ('pads', 'pads-64m', 'pyramidal', 'gripper') or mode == 'camera' else []
             if mode == 'startup':
                 key = ['ctrl0']
             traces = [out / 'base.bin', out / 'candidate.bin']

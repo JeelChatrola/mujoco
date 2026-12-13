@@ -96,7 +96,8 @@ static void Startup(const mjModel* m) {
       total.push_back(make.back() + first.back());
       faults.push_back(after.ru_minflt - before.ru_minflt);
     } else {
-      std::printf("data_bytes=%zu ncon=%d ", size_t(d->nbuffer), d->ncon);
+      std::printf("data_bytes=%zu ncon=%d reserved_slots=%zu ", size_t(d->nbuffer), d->ncon,
+                  size_t(m->nJmom));
     }
     mj_deleteData(d);
   }
