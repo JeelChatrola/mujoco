@@ -471,33 +471,10 @@ void mjd_rne_vel_dense(const mjModel* m, mjData* d) {
 //------------------------- sparse derivatives of component functions ------------------------------
 // internal sparse format: dense body/dof x sparse dof x 6   (inner size is 6)
 
-// copy sparse B-row from parent, shared ancestors only
-static void copyFromParent(const mjModel* m, mjtNum* mat, int n) {
-  // return if this is world or parent is world
-  if (n == 0 || m->body_weldid[m->body_parentid[n]] == 0) {
-    return;
-  }
-
-  // count dofs in ancestors
-  int ndof = 0;
-  int np = m->body_weldid[m->body_parentid[n]];
-  while (np > 0) {
-    // add self dofs
-    ndof += m->body_dofnum[np];
-
-    // advance to parent
-    np = m->body_weldid[m->body_parentid[np]];
-  }
-
-  // copy: guaranteed to be at beginning of sparse array, due to sorting
-  mju_copy(mat + 6*m->B_rowadr[n], mat + 6*m->B_rowadr[m->body_parentid[n]], 6*ndof);
-}
-
-
 // add sparse B-row to parent, all overlapping nonzeros
 static void addToParent(const mjModel* m, mjtNum* mat, int n) {
-  // return if this is world or parent is world
-  if (n == 0 || m->body_weldid[m->body_parentid[n]] == 0) {
+  // A subtree attached to the world or a mocap root has no parent dofs.
+  if (n == 0 || !m->body_dofnum[m->body_weldid[m->body_parentid[n]]]) {
     return;
   }
 
@@ -525,73 +502,34 @@ static void addToParent(const mjModel* m, mjtNum* mat, int n) {
 }
 
 
-// derivative of cvel, cdof_dot w.r.t qvel
-static void mjd_comVel_vel(const mjModel* m, const mjData* d, mjtNum* Dcvel, mjtNum* Dcdofdot) {
-  int nv = m->nv, nM = m->nM;
-  int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < m->nbody;
-  int nbody = sleep_filter ? d->nbody_awake : m->nbody;
-  int* Badr = m->B_rowadr, * Dadr = m->D_rowadr;
-  mjtNum mat[36], matT[36];   // 6x6 matrices
+// Form the acceleration derivative of one moving body. Only ancestor dofs
+// and the body's own dofs contribute. Store the result at the last dof's
+// inertia row so welded descendants can reuse it without copying.
+static void rneAccDerivative(const mjModel* m, const mjData* d, int first, int last,
+                             const mjtNum* Dcvel, mjtNum* Dcacc, mjtNum* scratch) {
+  mjtNum* acc = Dcacc + 6*m->dof_Madr[last];
+  int parent = m->dof_parentid[first];
+  int inherited = m->D_diag[first];
+  if (parent >= 0) {
+    mju_copy(acc, Dcacc + 6*m->dof_Madr[parent], 6*inherited);
+  }
+  mju_zero(acc + 6*inherited, 6*(last-first+1));
 
-  // forward pass over bodies: accumulate Dcvel, set Dcdofdot
-  for (int b=1; b < nbody; b++) {
-    int i = sleep_filter ? d->body_awake_ind[b] : b;
+  mjtNum mat[36], matT[36];
+  for (int j=first; j <= last; j++) {
+    // Dcacc += cdof_dot * (D qvel)
+    mju_addTo(acc + 6*m->D_diag[j], d->cdof_dot + 6*j, 6);
 
-    // Dcvel = Dcvel_parent
-    copyFromParent(m, Dcvel, i);
-
-    // process all dofs of this body
-    int doflast = m->body_dofadr[i] + m->body_dofnum[i];
-    for (int j = m->body_dofadr[i]; j < doflast; j++) {
-      // number of dof ancestors of dof j
-      int Jadr = (j < nv - 1 ? m->dof_Madr[j+1] : nM) - (m->dof_Madr[j] + 1);
-
-      // Dcvel += D(cdof * qvel),  Dcdofdot = D(cvel x cdof)
-      switch ((mjtJoint) m->jnt_type[m->dof_jntid[j]]) {
-      case mjJNT_FREE:
-        // Dcdofdot = 0 (already cleared)
-
-        // Dcvel += cdof * D(qvel)
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 0), d->cdof + 6*(j + 0), 6);
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 1), d->cdof + 6*(j + 1), 6);
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 2), d->cdof + 6*(j + 2), 6);
-
-        // continue with rotations
-        j += 3;
-        Jadr += 3;
-        mjFALLTHROUGH;
-
-      case mjJNT_BALL:
-        // Dcdofdot = Dcvel * D crossMotion(cvel, cdof)
-        for (int dj=0; dj < 3; dj++) {
-          mjd_crossMotion_vel(mat, d->cdof + 6 * (j + dj));
-          mju_transpose(matT, mat, 6, 6);
-          mju_mulMatMat(Dcdofdot + 6*Dadr[j+dj], Dcvel + 6*Badr[i], matT, Jadr + dj, 6, 6);
-        }
-
-        // Dcvel += cdof * (D qvel)
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 0), d->cdof + 6*(j + 0), 6);
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 1), d->cdof + 6*(j + 1), 6);
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr + 2), d->cdof + 6*(j + 2), 6);
-
-        // adjust for 3-dof joint
-        j += 2;
-        break;
-
-      case mjJNT_HINGE:
-      case mjJNT_SLIDE:
-        // Dcdofdot = D crossMotion(cvel, cdof) * Dcvel
-        mjd_crossMotion_vel(mat, d->cdof + 6 * j);
-        mju_transpose(matT, mat, 6, 6);
-        mju_mulMatMat(Dcdofdot + 6*Dadr[j], Dcvel + 6*Badr[i], matT, Jadr, 6, 6);
-
-        // Dcvel += cdof * (D qvel)
-        mju_addTo(Dcvel + 6*(Badr[i] + Jadr), d->cdof + 6*j, 6);
-        break;
-
-      default:
-        mjERROR("unknown joint type");
-      }
+    // D(cdof_dot) uses the velocity before this joint. All three axes of
+    // a ball joint share that velocity. Free translations have zero derivative.
+    int jid = m->dof_jntid[j];
+    int start = m->jnt_dofadr[jid] + (m->jnt_type[jid] == mjJNT_FREE ? 3 : 0);
+    if (j >= start && m->D_diag[start]) {
+      int count = m->D_diag[start];
+      mjd_crossMotion_vel(mat, d->cdof + 6*j);
+      mju_transpose(matT, mat, 6, 6);
+      mju_mulMatMat(scratch, Dcvel, matT, count, 6, 6);
+      mju_addToScl(acc, scratch, d->qvel[j], 6*count);
     }
   }
 }
@@ -599,7 +537,6 @@ static void mjd_comVel_vel(const mjModel* m, const mjData* d, mjtNum* Dcvel, mjt
 
 // subtract d qfrc_bias / d qvel from qDeriv
 static void mjd_rne_vel(const mjModel* m, mjData* d) {
-  int nM = m->nM;
   int sleep_filter = mjENABLED(mjENBL_SLEEP) && d->nbody_awake < m->nbody;
   int nbody = sleep_filter ? d->nbody_awake : m->nbody;
   int nparent = sleep_filter ? d->nparent_awake : m->nbody;
@@ -613,56 +550,30 @@ static void mjd_rne_vel(const mjModel* m, mjData* d) {
   mjtNum mat[36], mat1[36], mat2[36], dmul[36], tmp[6];
 
   mj_markStack(d);
-  mjtNum* Dcdofdot = mjSTACKALLOC(d, 6*m->nD, mjtNum);
-  mjtNum* Dcvel = mjSTACKALLOC(d, 6*m->nB, mjtNum);
-  mjtNum* Dcacc = mjSTACKALLOC(d, 6*m->nB, mjtNum);
+  mjtNum* Dcacc = mjSTACKALLOC(d, 6*m->nM, mjtNum);
   mjtNum* Dcfrcbody = mjSTACKALLOC(d, 6*m->nB, mjtNum);
-  mjtNum* row = mjSTACKALLOC(d, m->nv, mjtNum);
+  mjtNum* Dcvel = mjSTACKALLOC(d, 6*mnv, mjtNum);
 
-  // clear
-  if (!sleep_filter) {
-    mju_zero(Dcdofdot,  6*m->nD);
-    mju_zero(Dcvel,     6*m->nB);
-    mju_zero(Dcacc,     6*m->nB);
-    mju_zero(Dcfrcbody, 6*m->nB);
-  } else {
-    for (int i = 0; i < nv; i++) {
-      int dof = d->dof_awake_ind[i];
-      mju_zero(Dcdofdot + 6*m->D_rowadr[dof], 6*m->D_rownnz[dof]);
-    }
-
-    for (int i = 0; i < nbody; i++) {
-      int body = d->body_awake_ind[i];
-      int adr = 6*m->B_rowadr[body];
-      int nnz = 6*m->B_rownnz[body];
-      mju_zero(Dcvel     + adr, nnz);
-      mju_zero(Dcacc     + adr, nnz);
-      mju_zero(Dcfrcbody + adr, nnz);
-    }
-  }
-
-  // compute Dcvel and Dcdofdot
-  mjd_comVel_vel(m, d, Dcvel, Dcdofdot);
-
-  // forward pass over bodies: accumulate Dcacc, set Dcfrcbody
+  // The world row has space for nv spatial vectors. Reuse it for one
+  // derivative at a time instead of materializing every D(cdof_dot) row.
+  mjtNum* scratch = Dcfrcbody;
   for (int b=1; b < nbody; b++) {
     int i = sleep_filter ? d->body_awake_ind[b] : b;
+    int weld = m->body_weldid[i];
+    // The world and mocap weld roots have no generalized velocities.
+    if (!m->body_dofnum[weld]) {
+      continue;
+    }
 
-    // Dcacc = Dcacc_parent
-    copyFromParent(m, Dcacc, i);
-
-    // process all dofs of this body
-    int doflast = m->body_dofadr[i] + m->body_dofnum[i];
-    for (int j=m->body_dofadr[i]; j < doflast; j++) {
-      // number of dof ancestors of dof j
-      int Jadr = (j < mnv - 1 ? m->dof_Madr[j+1] : nM) - (m->dof_Madr[j] + 1);
-
-      // Dcacc += cdofdot * (D qvel)
-      mju_addTo(Dcacc + 6*(Badr[i] + Jadr), d->cdof_dot + 6*j, 6);
-
-      // Dcacc += (D cdofdot) * qvel
-      // Dcacc[row i] and Dcdofdot[row j] have identical sparsity
-      mju_addToScl(Dcacc + 6*Badr[i], Dcdofdot + 6*Dadr[j], d->qvel[j], 6*Bnnz[i]);
+    int first = m->body_dofadr[weld];
+    int last = first + m->body_dofnum[weld] - 1;
+    int count = m->D_diag[last] + 1;
+    // D(cvel) has one cdof column for each dof on the path to this body.
+    for (int j=last; j >= 0; j=m->dof_parentid[j]) {
+      memcpy(Dcvel + 6*m->D_diag[j], d->cdof + 6*j, 6*sizeof(mjtNum));
+    }
+    if (i == weld) {
+      rneAccDerivative(m, d, first, last, Dcvel, Dcacc, scratch);
     }
 
     //---------- Dcfrcbody = D(cinert * cacc + cvel x (cinert * cvel))
@@ -670,7 +581,9 @@ static void mjd_rne_vel(const mjModel* m, mjData* d) {
     // Dcfrcbody = (D mul / D cacc) * Dcacc
     mjd_mulInertVec_vel(dmul, d->cinert + 10*i);
     mju_transpose(mat1, dmul, 6, 6);
-    mju_mulMatMat(Dcfrcbody + 6*Badr[i], Dcacc + 6*Badr[i], mat1, Bnnz[i], 6, 6);
+    mjtNum* frc = Dcfrcbody + 6*Badr[i];
+    mju_mulMatMat(frc, Dcacc + 6*m->dof_Madr[last], mat1, count, 6, 6);
+    mju_zero(frc + 6*count, 6*(Bnnz[i]-count));
 
     // mat = (D cross / D cvel) + (D cross / D mul) * (D mul / D cvel)
     mju_mulInertVec(tmp, d->cinert + 10*i, d->cvel + i*6);
@@ -681,12 +594,9 @@ static void mjd_rne_vel(const mjModel* m, mjData* d) {
 
     // Dcfrcbody += mat * Dcvel  (use worldbody as temp)
     mju_transpose(mat1, mat, 6, 6);
-    mju_mulMatMat(Dcfrcbody, Dcvel + 6*Badr[i], mat1, Bnnz[i], 6, 6);
-    mju_addTo(Dcfrcbody + 6*Badr[i], Dcfrcbody, 6*Bnnz[i]);
+    mju_mulMatMat(scratch, Dcvel, mat1, count, 6, 6);
+    mju_addTo(frc, scratch, 6*count);
   }
-
-  // clear worldbody Dcfrcbody
-  mju_zero(Dcfrcbody, 6*Bnnz[0]);
 
   // backward pass over bodies: accumulate Dcfrcbody
   for (int b=nparent-1; b > 0; b--) {
@@ -695,6 +605,7 @@ static void mjd_rne_vel(const mjModel* m, mjData* d) {
   }
 
   // process all dofs, update qDeriv
+  mjtNum* row = scratch;
   for (int v=0; v < nv; v++) {
     int j = sleep_filter ? d->dof_awake_ind[v] : v;
 

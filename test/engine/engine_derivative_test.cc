@@ -1360,7 +1360,7 @@ TEST_F(DerivativeTest, FiniteDifferenceRejectsSleep) {
 
 TEST_F(DerivativeTest, BranchedSparseRne) {
   // Siblings have a shared ancestor prefix, then disjoint subtrees. Include a
-  // fixed body, a multi-dof joint and a second tree outside the parent row.
+  // fixed body, a multi-dof joint, a mocap root and an independent tree.
   MjModelPtr model = LoadModelFromString(R"(
   <mujoco>
     <option jacobian="sparse" integrator="implicit"/>
@@ -1371,10 +1371,15 @@ TEST_F(DerivativeTest, BranchedSparseRne) {
         <replicate count="12" offset=".1 0 0">
           <body><joint axis="0 1 0"/><geom/>
             <body pos="0 .1 0"><geom/>
-              <body pos="0 0 .1"><joint type="ball"/><geom/></body>
+              <body pos="0 0 .1">
+                <joint type="slide" axis="1 0 0"/><joint type="ball"/><geom/>
+              </body>
             </body>
           </body>
         </replicate>
+      </body>
+      <body mocap="true"><geom/>
+        <body pos="0 0 .2"><geom/></body>
       </body>
       <body><joint/><geom/></body>
     </worldbody>
@@ -1387,7 +1392,10 @@ TEST_F(DerivativeTest, BranchedSparseRne) {
     d->qvel[i] = 0.02 * (i % 19 - 9);
   }
   mj_forward(m, d);
+  d->maxuse_stack = 0;
   mjd_smooth_vel(m, d, /*flg_bias=*/1);
+  // The velocity and acceleration passes no longer need three full B matrices.
+  EXPECT_LT(d->maxuse_stack, 3 * 6 * m->nB * sizeof(mjtNum));
   vector<mjtNum> sparse = AsVector(d->qDeriv, m->nD);
   EXPECT_GT(mju_norm(sparse.data(), m->nD), 0);
   mju_zero(d->qDeriv, m->nD);
