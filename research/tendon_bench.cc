@@ -1,4 +1,4 @@
-// Linux CPU timing for XML compilation, constant setup and tendon stages.
+// Linux CPU timing for XML compilation, constant setup, validation and derivatives.
 // Include the internal declaration of mj_tendonDot for the isolated derivative sweep.
 #include <mujoco/mujoco.h>
 #include <sys/resource.h>
@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "src/engine/engine_core_smooth.h"
+#include "src/engine/engine_derivative.h"
+#include "src/engine/engine_io.h"
 
 static double CpuTime() {
   timespec t;
@@ -122,11 +124,53 @@ static int Stages(const char* path, int count, const char* result) {
   return 0;
 }
 
+static int Inertia(const char* path, int count, const char* result) {
+  if (count < 1) return 2;
+  mjModel* m = mj_loadModel(path, nullptr);
+  if (!m) return 2;
+  mjData* d = mj_makeData(m);
+  for (int i = 0; i < m->nv; ++i) d->qvel[i] = .04 * std::sin(.1 + .7*i);
+  for (int i = 0; i < m->nu; ++i) d->ctrl[i] = .05 * std::sin(1.25 + i);
+  mj_integratePos(m, d->qpos, d->qvel, .002);
+  mj_forward(m, d);
+  Check(d);
+  std::printf("nv=%d nB=%lld nD=%lld nM=%lld\n", int(m->nv),
+              static_cast<long long>(m->nB), static_cast<long long>(m->nD),
+              static_cast<long long>(m->nM));
+  Time("validate", d, count, [&]() {
+    if (const char* error = mj_validateReferences(m)) {
+      std::fprintf(stderr, "%s\n", error);
+      std::exit(3);
+    }
+  });
+  Time("derivative", d, count, [&]() { mjd_smooth_vel(m, d, /*flg_bias=*/1); });
+  const size_t size = static_cast<size_t>(m->nD);
+  int status = 0;
+  for (size_t i = 0; i < size; ++i) {
+    if (!std::isfinite(d->qDeriv[i])) {
+      status = 6;
+      break;
+    }
+  }
+  if (!status) {
+    FILE* file = std::fopen(result, "wb");
+    if (!file || std::fwrite(d->qDeriv, sizeof(mjtNum), size, file) != size) status = 7;
+    if (file && std::fclose(file)) status = 7;
+  }
+  mj_deleteData(d);
+  mj_deleteModel(m);
+  return status;
+}
+
 int main(int argc, char** argv) {
   if (argc == 4 && !std::strcmp(argv[1], "compile")) return Compile(argv[2], argv[3]);
   if (argc == 5 && !std::strcmp(argv[1], "stages")) {
     return Stages(argv[2], std::atoi(argv[3]), argv[4]);
   }
-  std::fprintf(stderr, "Expected compile MODEL.xml OUTPUT.mjb or stages MODEL.mjb COUNT OUTPUT\n");
+  if (argc == 5 && !std::strcmp(argv[1], "inertia")) {
+    return Inertia(argv[2], std::atoi(argv[3]), argv[4]);
+  }
+  std::fprintf(stderr, "Expected compile MODEL.xml OUTPUT.mjb or "
+                       "stages|inertia MODEL.mjb COUNT OUTPUT\n");
   return 1;
 }

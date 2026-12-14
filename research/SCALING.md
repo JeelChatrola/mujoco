@@ -10,6 +10,9 @@ earlier base revision and eight of the changes.
 
 For the next set of 51 models, see [tendon and actuator scaling](TENDONS.md).
 
+See [wide trees and implicit integration](BRANCHES.md) for the compilation,
+validation and derivative results on a further 34 models.
+
 ## Complete steps
 
 In each row, one `mj_step` advances the whole scene. The replicas share one

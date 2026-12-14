@@ -71,17 +71,18 @@ static void Trace(const mjModel* m, mjData* d, std::vector<mjtNum>& state, bool 
   Write(&d->nefc, 1);
   Write(d->efc_force, d->nefc);
   if (m->opt.integrator == mjINT_IMPLICIT) {
-    Write(d->qDeriv, m->nD);
-    Write(d->qLU, m->nD);
+    WriteFinite(d->qDeriv, m->nD);
+    WriteFinite(d->qLU, m->nD);
   }
 }
 
 int main(int argc, char** argv) {
   bool keyframe = argc == 5 && !std::strcmp(argv[4], "key0");
   bool controls = argc == 5 && !std::strcmp(argv[4], "ctrl0");
-  bool tendons = argc == 5 && !std::strcmp(argv[4], "tendons");
+  bool inertia = argc == 5 && !std::strcmp(argv[4], "inertia");
+  bool tendons = inertia || (argc == 5 && !std::strcmp(argv[4], "tendons"));
   if (argc != 4 && !keyframe && !controls && !tendons) {
-    std::fprintf(stderr, "Usage: rollout MODEL STEPS time|trace [key0|ctrl0|tendons]\n");
+    std::fprintf(stderr, "Usage: rollout MODEL STEPS time|trace [key0|ctrl0|tendons|inertia]\n");
     return 1;
   }
   const int steps = std::atoi(argv[2]);
@@ -104,6 +105,10 @@ int main(int argc, char** argv) {
   }
   if (keyframe) mj_resetDataKeyframe(m, d, 0);
   if (controls) mju_copy(d->ctrl, m->key_ctrl, m->nu);
+  if (inertia) {
+    for (int i = 0; i < m->nv; ++i) d->qvel[i] = .04 * std::sin(.1 + .7*i);
+    mj_integratePos(m, d->qpos, d->qvel, .002);
+  }
   // The Crazyflie hover thrust and small, nonzero torque commands. Other
   // site-actuator models get the same deterministic range of control inputs.
   for (int i = 0; !keyframe && !controls && i < m->nu; ++i) {
