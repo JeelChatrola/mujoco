@@ -216,6 +216,55 @@ TEST_F(SensorTest, LimitSensorsFindFirstMatchAcrossGaps) {
   }
 }
 
+TEST_F(SensorTest, TendonForceBatchMatchesIndividualScans) {
+  // A multi-output actuator shifts the output addresses of the motors.
+  MjModelPtr m = LoadModelFromString(R"(
+    <mujoco>
+      <worldbody>
+        <body><joint name="rot" type="ball"/><geom size=".02"/></body>
+        <replicate count="128" offset=".2 0 0">
+          <body pos="0 0 .2"><joint name="j"/><geom size=".02"/></body>
+        </replicate>
+      </worldbody>
+      <tendon>
+        <fixed name="t"><joint joint="j" coef="1"/></fixed>
+        <fixed name="free"><joint joint="j" coef="-1"/></fixed>
+      </tendon>
+      <actuator>
+        <orientation joint="rot" kp="1"/>
+        <motor tendon="t"/>
+        <motor joint="j"/>
+        <motor tendon="t" gear="-2"/>
+      </actuator>
+      <sensor>
+        <tendonactuatorfrc tendon="t"/>
+        <jointactuatorfrc joint="j"/>
+        <tendonactuatorfrc tendon="t" delay=".004" nsample="3"/>
+        <tendonactuatorfrc tendon="free"/>
+        <tendonactuatorfrc tendon="t" cutoff="1"/>
+      </sensor>
+    </mujoco>)");
+  ASSERT_THAT(m.get(), NotNull());
+  ASSERT_GT(m->nout, m->nactuator);
+  ASSERT_EQ(m->nsensor, 640);
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+  for (int j = 0; j < m->nout; ++j) d->actuator_force[j] = .25 * (j+1);
+  d->maxuse_stack = 0;
+  mj_sensorAcc(m.get(), d.get());
+  EXPECT_GE(d->maxuse_stack, m->ntendon*sizeof(mjtNum));
+  vector<mjtNum> batch = AsVector(d->sensordata, m->nsensordata);
+  EXPECT_GT(batch[0], 1);
+
+  // A tight stack must still work and produces the scalar reference.
+  mju_zero(d->sensordata, m->nsensordata);
+  mj_markStack(d.get());
+  mj_stackAllocByte(d.get(), d->narena - d->parena - d->pstack - 512, 1);
+  mj_sensorAcc(m.get(), d.get());
+  mj_freeStack(d.get());
+  EXPECT_THAT(AsVector(d->sensordata, m->nsensordata), ElementsAreArray(batch));
+}
+
 // --------------------- test relative frame sensors  --------------------------
 
 using RelativeFrameSensorTest = MujocoTest;

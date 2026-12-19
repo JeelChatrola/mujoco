@@ -1702,6 +1702,46 @@ static void computePluginSensors(const mjModel* m, mjData* d, mjtStage stage) {
 }
 
 
+// Sum each tendon's actuator forces once, in actuator order. These sensors
+// can be interleaved with others. Leave delayed and sampled readings alone.
+static int batchTendonForces(const mjModel* m, mjData* d, int first) {
+  if (m->nactuator < 16 || d->threadlock ||
+      mj_stackBytesAvailable(d) < mj_stackFrameBytes() +
+          mj_stackBytes(m->ntendon*sizeof(mjtNum), _Alignof(mjtNum))) {
+    return 0;
+  }
+
+  // Amortize zeroing the totals even when most tendons are unactuated.
+  int needed = 4 + m->ntendon / m->nactuator;
+  for (int i=first; i < m->nsensor && needed; i++) {
+    if (m->sensor_type[i] == mjSENS_TENDONACTFRC && !m->sensor_history[2*i]) {
+      needed--;
+    }
+  }
+  if (needed) {
+    return 0;
+  }
+
+  mj_markStack(d);
+  mjtNum* total = mjSTACKALLOC(d, m->ntendon, mjtNum);
+  mju_zero(total, m->ntendon);
+  for (int j=0; j < m->nactuator; j++) {
+    if (m->actuator_trntype[j] == mjTRN_TENDON) {
+      total[m->actuator_trnid[2*j]] += d->actuator_force[m->actuator_outadr[j]];
+    }
+  }
+  for (int i=first; i < m->nsensor; i++) {
+    if (m->sensor_type[i] == mjSENS_TENDONACTFRC && !m->sensor_history[2*i]) {
+      mjtNum* data = d->sensordata + m->sensor_adr[i];
+      data[0] = total[m->sensor_objid[i]];
+      applyCutoff(m, i, data);
+    }
+  }
+  mj_freeStack(d);
+  return 1;
+}
+
+
 // compute builtin, user, and plugin sensors for the given stage
 static void computeSensorStage(const mjModel* m, mjData* d, mjtStage stage) {
   int nusersensor = 0;
@@ -1717,6 +1757,7 @@ static void computeSensorStage(const mjModel* m, mjData* d, mjtStage stage) {
   // Build the index lazily, only when multiple sensors can use it in this stage.
   mjContactIndex index = {0};
   int nlocal = 0;
+  int tendon_batch = -1;
 
   // process sensors matching stage
   for (int i=0; i < m->nsensor; i++) {
@@ -1743,6 +1784,14 @@ static void computeSensorStage(const mjModel* m, mjData* d, mjtStage stage) {
         mju_zero(sensordata, m->sensor_dim[i]);
         nusersensor++;
       } else {
+        if (type == mjSENS_TENDONACTFRC && !sleep_filter && !m->sensor_history[2*i]) {
+          if (tendon_batch < 0) {
+            tendon_batch = batchTendonForces(m, d, i);
+          }
+          if (tendon_batch) {
+            continue;
+          }
+        }
         if (type == mjSENS_RANGEFINDER && m->sensor_objtype[i] == mjOBJ_SITE && !sleep_filter) {
           int count = siteRayBatch(m, d, i);
           if (count) {
