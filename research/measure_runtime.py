@@ -27,7 +27,7 @@ BATCH = {
     'leaves': {300: 64},
     'distance': {1: 1024},
     'lidar': {16: 256, 64: 128, 360: 64, 1080: 32},
-    'head': {16: 256, 360: 64, 1080: 32},
+    'head': {16: 256, 360: 256, 1080: 256},
     'ellipsoid': {16: 1024, 128: 128, 512: 16, 1024: 8},
     'nested': {16: 1024, 128: 128, 512: 16, 1024: 8},
     'box': {16: 1024, 128: 128, 512: 16, 1024: 8},
@@ -245,6 +245,8 @@ def measure(args, out):
                 _, nv, nu, _, median, fastest, slowest = line.rsplit(maxsplit=6)
                 samples[i].append((float(median), float(fastest), float(slowest)))
         a, b = [statistics.median(x[0] for x in trials) for trials in samples]
+        if min(a, b) <= 0:
+            raise ValueError(f'Batch below timer resolution for {path.name}. Increase --steps.')
         ranges = [
             value
             for trials in samples

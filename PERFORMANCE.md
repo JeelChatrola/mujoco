@@ -1,6 +1,10 @@
 # MuJoCo CPU performance measurements
 
-The [latest CPU results](research/SCALING.md) cover 23 changes and 65 cases,
+The [latest whole-step comparison](research/RUNTIME.md) measures what the
+starting fork already accelerated and what changed for lidar, fluid forces,
+motors and sensors. It includes a [runner for local MJCF models](research/measure_runtime.py).
+
+The [earlier CPU results](research/SCALING.md) cover 23 changes and 65 cases,
 including first-step latency, allocation, contact sensors and rangefinders.
 [Download the measurements](research/scaling.csv).
 
