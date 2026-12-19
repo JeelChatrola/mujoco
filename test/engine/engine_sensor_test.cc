@@ -187,8 +187,8 @@ TEST_F(SensorTest, LimitSensorsFindFirstMatchAcrossGaps) {
   mjData* d = data.get();
   ASSERT_EQ(m->nsensor, 96);
   for (int i = 0; i < m->njnt; ++i) {
-    d->qvel[i] = .01 * (i+1);
-    d->qpos[i] = .125 * (i%3 - 1);
+    d->qvel[i] = .01 * (i + 1);
+    d->qpos[i] = .125 * (i % 3 - 1);
   }
   // Both sides are active for some ids. Sensors must use the first row.
   m->jnt_margin[7] = .15;
@@ -198,8 +198,8 @@ TEST_F(SensorTest, LimitSensorsFindFirstMatchAcrossGaps) {
   ASSERT_GT(d->nl, 32);
   ASSERT_EQ(d->nf, 32);
   for (int i = 0; i < m->nsensor; ++i) {
-    int type = m->sensor_type[i] == mjSENS_TENDONLIMITPOS
-                   ? mjCNSTR_LIMIT_TENDON : mjCNSTR_LIMIT_JOINT;
+    int type = m->sensor_type[i] == mjSENS_TENDONLIMITPOS ? mjCNSTR_LIMIT_TENDON
+                                                          : mjCNSTR_LIMIT_JOINT;
     mjtNum expected = 0;
     for (int j = d->nf; j < d->nf + d->nl; ++j) {
       if (d->efc_type[j] == type && d->efc_id[j] == m->sensor_objid[i]) {
@@ -207,7 +207,8 @@ TEST_F(SensorTest, LimitSensorsFindFirstMatchAcrossGaps) {
           expected = d->efc_pos[j] - d->efc_margin[j];
         } else {
           expected = m->sensor_type[i] == mjSENS_JOINTLIMITVEL
-                         ? d->efc_vel[j] : d->efc_force[j];
+                         ? d->efc_vel[j]
+                         : d->efc_force[j];
         }
         break;
       }
@@ -249,10 +250,10 @@ TEST_F(SensorTest, TendonForceBatchMatchesIndividualScans) {
   ASSERT_EQ(m->nsensor, 640);
   MjDataPtr d = MakeData(m);
   mj_forward(m.get(), d.get());
-  for (int j = 0; j < m->nout; ++j) d->actuator_force[j] = .25 * (j+1);
+  for (int j = 0; j < m->nout; ++j) d->actuator_force[j] = .25 * (j + 1);
   d->maxuse_stack = 0;
   mj_sensorAcc(m.get(), d.get());
-  EXPECT_GE(d->maxuse_stack, m->ntendon*sizeof(mjtNum));
+  EXPECT_GE(d->maxuse_stack, m->ntendon * sizeof(mjtNum));
   vector<mjtNum> batch = AsVector(d->sensordata, m->nsensordata);
   EXPECT_GT(batch[0], 1);
 
