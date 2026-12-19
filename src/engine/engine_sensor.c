@@ -817,8 +817,8 @@ static mjtNum* fillRaydata(mjtNum* ptr, int dataspec, mjtNum dist,
 // visibility filter and bounding cones. Keep each sensor's data layout and cutoff.
 static int siteRayBatch(const mjModel* m, mjData* d, int first) {
   enum { min_rays = 64 };
-  if (m->nsensor-first < min_rays || m->ngeom < 32 || m->nplugin ||
-      (m->nmesh && m->vis.global.bvactive) || !mji_canPrepareRays(m, d)) {
+  if (m->nsensor-first < min_rays || m->ngeom < 32 || m->nplugin || d->threadlock ||
+      (m->nmesh && m->vis.global.bvactive)) {
     return 0;
   }
 
@@ -835,7 +835,7 @@ static int siteRayBatch(const mjModel* m, mjData* d, int first) {
     }
     end++;
   }
-  if (end-first < min_rays) {
+  if (end-first < min_rays || !mji_canPrepareRays(m, d)) {
     return 0;
   }
 
