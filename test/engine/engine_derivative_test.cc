@@ -1376,6 +1376,16 @@ TEST_F(DerivativeTest, FluidDerivativesOnBranchedBody) {
             </body>
           </body>
         </replicate>
+        <!-- The ball's row skips the preceding hinges. Its second child
+             also skips the first child in the contiguous descendant span. -->
+        <body>
+          <joint type="ball"/><geom/>
+          <body><joint/><geom/></body>
+          <body>
+            <joint axis="1 .2 0"/>
+            <geom type="ellipsoid" size=".02 .01 .01" fluidshape="ellipsoid"/>
+          </body>
+        </body>
       </body>
       <body mocap="true"><geom/></body>
       <body><joint type="ball"/><geom/></body>

@@ -1033,6 +1033,26 @@ static void addJTBJ(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* J,
 }
 
 
+// Return the common prefix if the rest of J fits in a contiguous suffix
+// of the D row. Otherwise fall back to a sparse merge.
+static inline int derivativePrefix(const int* cols, int width, const int* colind, int nnz) {
+  if (width < nnz || cols[width-1] < colind[nnz-1]) {
+    return -1;
+  }
+  if (width == nnz) {
+    return mju_compare(cols, colind, nnz) ? nnz : -1;
+  }
+  int i = 0;
+  while (i < nnz && cols[i] == colind[i]) {
+    i++;
+  }
+  if (i == nnz) {
+    return i;
+  }
+  return cols[i] < colind[i] && cols[width-1] - cols[i] == width-1-i ? i : -1;
+}
+
+
 // Add J'*B*J to res in D sparsity. The n rows of J share the same columns.
 // Visit each output row separately, preserving the (i,j) order of its additions.
 static void addJTBJSparse(const mjModel* m, mjtNum* res, const mjtNum* J,
@@ -1042,12 +1062,7 @@ static void addJTBJSparse(const mjModel* m, mjtNum* res, const mjtNum* J,
     int adr = m->D_rowadr[row];
     int width = m->D_rownnz[row];
     const int* cols = m->D_colind + adr;
-    int prefix = width >= nnz && cols[nnz-1] == colind[nnz-1] &&
-                 mju_compare(cols, colind, nnz);
-    // A common ancestor often has a contiguous D row covering every branch.
-    // A short gap between sibling columns is enough to defeat the prefix test.
-    int contiguous = cols[width-1] - cols[0] == width-1 &&
-                     cols[0] <= colind[0] && colind[nnz-1] <= cols[width-1];
+    int prefix = derivativePrefix(cols, width, colind, nnz);
     for (int i=0; i < n; i++) {
       for (int j=0; j < n; j++) {
         if (!B[i*n+j]) {
@@ -1057,11 +1072,12 @@ static void addJTBJSparse(const mjModel* m, mjtNum* res, const mjtNum* J,
         if (!scale) {
           continue;
         }
-        if (prefix) {
+        if (prefix == nnz) {
           mji_addToScl(res + adr, J + j*nnz, scale, nnz);
-        } else if (contiguous) {
-          for (int p=0; p < nnz; p++) {
-            res[adr + (colind[p] - cols[0])] += scale * J[j*nnz+p];
+        } else if (prefix >= 0) {
+          mji_addToScl(res + adr, J + j*nnz, scale, prefix);
+          for (int p=prefix; p < nnz; p++) {
+            res[adr + prefix + (colind[p] - cols[prefix])] += scale * J[j*nnz+p];
           }
         } else {
           mju_addToSclSparseInc(res + adr, J + j*nnz, width, cols, nnz, colind, scale);
