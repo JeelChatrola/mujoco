@@ -210,19 +210,6 @@ static int isBodyInSubtree(const mjModel* m, int body, int root) {
 }
 
 
-// return index of first limit constraint matching type and objid, or -1 if absent
-static int findLimitConstraint(const mjData* d, mjtConstraint type, int objid) {
-  int start = d->ne + d->nf;
-  int end = start + d->nl;
-  for (int j=start; j < end; j++) {
-    if (d->efc_type[j] == type && d->efc_id[j] == objid) {
-      return j;
-    }
-  }
-  return -1;
-}
-
-
 // resolve geom, site, or body reference to a contiguous object range for distance queries
 static void resolveDistTarget(const mjModel* m, int type, int id,
                               mjtObj* out_type, int* start, int* count) {
@@ -992,7 +979,7 @@ static void mj_computeSensorPos(const mjModel* m, mjData* d, int i, mjtNum* sens
     {
       mjtConstraint ctype = (type == mjSENS_JOINTLIMITPOS)
                             ? mjCNSTR_LIMIT_JOINT : mjCNSTR_LIMIT_TENDON;
-      int j = findLimitConstraint(d, ctype, objid);
+      int j = mj_findLimitConstraint(d, ctype, objid);
       sensordata[0] = (j >= 0) ? d->efc_pos[j] - d->efc_margin[j] : 0;
     }
     break;
@@ -1249,7 +1236,7 @@ static void mj_computeSensorVel(const mjModel* m, mjData* d, int i, mjtNum* sens
     {
       mjtConstraint ctype = (type == mjSENS_JOINTLIMITVEL)
                             ? mjCNSTR_LIMIT_JOINT : mjCNSTR_LIMIT_TENDON;
-      int j = findLimitConstraint(d, ctype, objid);
+      int j = mj_findLimitConstraint(d, ctype, objid);
       sensordata[0] = (j >= 0) ? d->efc_vel[j] : 0;
     }
     break;
@@ -1513,7 +1500,7 @@ static void mj_computeSensorAcc(const mjModel* m, mjData* d, int i, mjtNum* sens
     {
       mjtConstraint ctype = (type == mjSENS_JOINTLIMITFRC)
                             ? mjCNSTR_LIMIT_JOINT : mjCNSTR_LIMIT_TENDON;
-      int j = findLimitConstraint(d, ctype, objid);
+      int j = mj_findLimitConstraint(d, ctype, objid);
       sensordata[0] = (j >= 0) ? d->efc_force[j] : 0;
     }
     break;

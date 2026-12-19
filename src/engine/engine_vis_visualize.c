@@ -214,15 +214,16 @@ static void applyIslandBodyColor(const mjModel* m, const mjData* d, int bodyid, 
 
 // return impedance of matching active limit constraint, or 0 if unlimited
 static mjtNum limitImpedance(const mjData* d, mjtConstraint type, int id) {
-  mjtNum imp = 0;
-  int efc_start = d->ne + d->nf;
-  int efc_end = efc_start + d->nl;
-  for (int k=efc_start; k < efc_end; k++) {
-    if (d->efc_type[k] == type && d->efc_id[k] == id) {
-      imp = d->efc_KBIP[4*k+2];
-    }
+  int k = mj_findLimitConstraint(d, type, id);
+  if (k < 0) {
+    return 0;
   }
-  return imp;
+
+  // Visualization uses the last matching row when both sides are active.
+  if (k+1 < d->ne + d->nf + d->nl && d->efc_type[k+1] == type && d->efc_id[k+1] == id) {
+    k++;
+  }
+  return d->efc_KBIP[4*k+2];
 }
 
 

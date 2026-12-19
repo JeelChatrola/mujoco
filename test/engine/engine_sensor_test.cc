@@ -161,6 +161,61 @@ TEST_F(SensorTest, LimitSensorsWithContacts) {
   }
 }
 
+TEST_F(SensorTest, LimitSensorsFindFirstMatchAcrossGaps) {
+  MjModelPtr model = LoadModelFromString(R"(
+  <mujoco>
+    <worldbody>
+      <replicate count="32" offset=".2 0 0">
+        <body>
+          <joint name="j" type="slide" range="-.1 .1" frictionloss=".01"/>
+          <geom size=".02"/>
+        </body>
+      </replicate>
+    </worldbody>
+    <tendon>
+      <fixed name="t" range="-.2 .2"><joint joint="j" coef="-2"/></fixed>
+    </tendon>
+    <sensor>
+      <tendonlimitpos tendon="t"/>
+      <jointlimitvel joint="j"/>
+      <jointlimitfrc joint="j"/>
+    </sensor>
+  </mujoco>)");
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  ASSERT_EQ(m->nsensor, 96);
+  for (int i = 0; i < m->njnt; ++i) {
+    d->qvel[i] = .01 * (i+1);
+    d->qpos[i] = .125 * (i%3 - 1);
+  }
+  // Both sides are active for some ids. Sensors must use the first row.
+  m->jnt_margin[7] = .15;
+  m->tendon_margin[13] = .3;
+  d->qpos[13] = .025;
+  mj_forward(m, d);
+  ASSERT_GT(d->nl, 32);
+  ASSERT_EQ(d->nf, 32);
+  for (int i = 0; i < m->nsensor; ++i) {
+    int type = m->sensor_type[i] == mjSENS_TENDONLIMITPOS
+                   ? mjCNSTR_LIMIT_TENDON : mjCNSTR_LIMIT_JOINT;
+    mjtNum expected = 0;
+    for (int j = d->nf; j < d->nf + d->nl; ++j) {
+      if (d->efc_type[j] == type && d->efc_id[j] == m->sensor_objid[i]) {
+        if (type == mjCNSTR_LIMIT_TENDON) {
+          expected = d->efc_pos[j] - d->efc_margin[j];
+        } else {
+          expected = m->sensor_type[i] == mjSENS_JOINTLIMITVEL
+                         ? d->efc_vel[j] : d->efc_force[j];
+        }
+        break;
+      }
+    }
+    EXPECT_EQ(d->sensordata[m->sensor_adr[i]], expected) << i;
+  }
+}
+
 // --------------------- test relative frame sensors  --------------------------
 
 using RelativeFrameSensorTest = MujocoTest;

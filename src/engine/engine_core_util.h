@@ -247,6 +247,9 @@ void mj_indexContacts(const mjModel* m, mjData* d, mjContactIndex* index, int sk
 // extract 6D force:torque for one contact, in contact frame
 MJAPI void mj_contactForce(const mjModel* m, const mjData* d, int id, mjtNum result[6]);
 
+// first active limit row for a joint or tendon, or -1 if absent
+int mj_findLimitConstraint(const mjData* d, mjtConstraint type, int id);
+
 // count the number of length limit violations for tendon i (0, 1 or 2)
 int mj_tendonLimit(const mjModel* m, const mjtNum* ten_length, int i);
 

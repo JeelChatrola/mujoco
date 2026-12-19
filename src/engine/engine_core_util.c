@@ -2307,6 +2307,35 @@ int mj_flexBody(const mjModel* m, const mjContact* con, int side) {
 }
 
 
+// mj_instantiateLimit appends joints, then tendons, in increasing id order.
+// Find the lower bound so overlapping margins still select the lower limit first.
+int mj_findLimitConstraint(const mjData* d, mjtConstraint type, int id) {
+  int lo = d->ne + d->nf;
+  int end = lo + d->nl;
+  // One active row per object is common in replicated models. Verify the
+  // candidate and its predecessor before falling back to the general search.
+  if (id >= 0 && id < d->nl) {
+    int k = lo + id;
+    if (d->efc_type[k] == type && d->efc_id[k] == id &&
+        (!id || d->efc_type[k-1] != type || d->efc_id[k-1] != id)) {
+      return k;
+    }
+  }
+
+  int hi = end;
+  while (lo < hi) {
+    int mid = lo + (hi-lo)/2;
+    mjtConstraint t = (mjtConstraint)d->efc_type[mid];
+    if (t < type || (t == type && d->efc_id[mid] < id)) {
+      lo = mid+1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo < end && d->efc_type[lo] == type && d->efc_id[lo] == id ? lo : -1;
+}
+
+
 // count the number of length limit violations for tendon i (0, 1 or 2)
 int mj_tendonLimit(const mjModel* m, const mjtNum* ten_length, int i) {
   if (!m->tendon_limited[i]) {

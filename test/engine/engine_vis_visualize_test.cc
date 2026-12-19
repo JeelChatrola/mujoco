@@ -312,6 +312,38 @@ TEST_F(MjvSceneTest, MeshSitePreservesAuthoredFrame) {
   }
 }
 
+TEST_F(MjvSceneTest, JointColorUsesLastLimitRow) {
+  MjModelPtr model = LoadModelFromString(R"(
+    <mujoco>
+      <worldbody>
+        <body>
+          <joint type="slide" range="-.1 .1" margin=".2"/>
+          <geom size=".05"/>
+        </body>
+      </worldbody>
+    </mujoco>)");
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mj_forward(model.get(), data.get());
+  ASSERT_EQ(data->nl, 2);
+  data->efc_KBIP[2] = 0;
+  data->efc_KBIP[6] = 1;
+  InitSceneObjects(model.get());
+  mjv_updateScene(model.get(), data.get(), &opt_, &pert_, &cam_, mjCAT_ALL,
+                  &scn_);
+  int found = 0;
+  for (int i = 0; i < scn_.ngeom; ++i) {
+    if (scn_.geoms[i].objtype == mjOBJ_JOINT) {
+      ++found;
+      for (int j = 0; j < 3; ++j) {
+        EXPECT_EQ(scn_.geoms[i].rgba[j], model->vis.rgba.constraint[j]);
+      }
+    }
+  }
+  EXPECT_EQ(found, 1);
+  FreeSceneObjects();
+}
+
 TEST_F(MjvSceneTest, MeshSitePreservesVisualPoseAndVolume) {
   MjModelPtr model = LoadModelFromString(kMeshSiteXml);
   ASSERT_THAT(model.get(), NotNull());
