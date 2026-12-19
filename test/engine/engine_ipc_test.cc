@@ -795,6 +795,26 @@ TEST_F(IpcTest, PinnedFlexBodyIntegrates) {
   EXPECT_NEAR(v[0], v[1], MjTol(1e-6, 1e-3));
 }
 
+// The first insertion sweep generates many more candidates than solver rows.
+// Even in double precision the solve must fit in the model's 64 MiB arena.
+TEST_F(IpcTest, InsertionUsesWorkingSetStorage) {
+  MjModelPtr m(LoadModelFromPath("flex/usbc.xml"));
+  ASSERT_THAT(m.get(), NotNull());
+  MjDataPtr d = MakeData(m);
+  int key = mj_name2id(m.get(), mjOBJ_KEY, "insert");
+  int joint = mj_name2id(m.get(), mjOBJ_JOINT, "insert");
+  ASSERT_GE(key, 0);
+  ASSERT_GE(joint, 0);
+  mj_resetDataKeyframe(m.get(), d.get(), key);
+  int adr = m->jnt_qposadr[joint];
+  mjtNum start = d->qpos[adr];
+  mj_step(m.get(), d.get());
+  EXPECT_GT(d->qpos[adr], start);
+  EXPECT_LT(d->qpos[adr], d->ctrl[0]);
+  EXPECT_EQ(d->pstack, 0);
+  EXPECT_EQ(d->warning[mjWARN_BADQACC].number, 0);
+}
+
 // a free cloth dropped on the pinned paddle rests on it and loads the arm
 // through the pinned corners: the slide sags further than under the paddle's
 // own weight, and the slide's constraint force closes its equation of motion

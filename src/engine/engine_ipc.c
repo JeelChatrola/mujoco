@@ -3117,40 +3117,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
         if ((uint64_t)nacon > (max_cap - 1) / (uint64_t)row_mult) {
           mjERROR("IPC active set too large for inner solve (%d pairs)", nacon);
         }
-        int cap = row_mult * nacon + 1;  // rows: repulsion (+ hardening adhesion)
-        uint64_t xcap_u64 = 1;
-        if (pjmax > 0 || has_interp) {
-          for (int c=0; c < nacon; c++) {
-            int pn = 0;
-            const int* liv = ipc_conVerts(&wcon[c]);
-            for (int p=0; p < wcon[c].lniv; p++) {
-              int v = liv[p];
-              pn += pjnv[v] + (vxdof ? vxdof[v] : 0);
-            }
-            if (pn > m->nv) pn = m->nv;
-            uint64_t add = (uint64_t)row_mult * (uint64_t)pn;
-            if (add > max_num - xcap_u64) {
-              mjERROR("IPC extra Jacobian columns overflow");
-            }
-            xcap_u64 += add;
-          }
-        }
-        int xcap = (int)xcap_u64;
-        // per-iteration frame: these arrays are sized by the live pair count
         mj_markStack(d);
-        // per pair: dof triples and weights (esbase, esw), stiffness (esD) and reference (esref)
-        int* esnpt = mjSTACKALLOC(d, cap, int);
-        int* esbase = mjSTACKALLOC(d, IPC_NPT * cap, int);
-        mjtNum* esw = mjSTACKALLOC(d, 3 * IPC_NPT * cap, mjtNum);
-        mjtNum* esD = mjSTACKALLOC(d, cap, mjtNum);
-        mjtNum* esref = mjSTACKALLOC(d, cap, mjtNum);
-        // and, for pinned corners on articulated bodies and interpolated flex nodes, the extra
-        // columns (esxdof, esxval; esxnum entries from esxadr), sized by the unique columns the
-        // live pairs can touch
-        int* esxadr = mjSTACKALLOC(d, cap, int);
-        int* esxnum = mjSTACKALLOC(d, cap, int);
-        int* esxdof = mjSTACKALLOC(d, xcap, int);
-        mjtNum* esxval = mjSTACKALLOC(d, xcap, mjtNum);
         mjtNum h2 = 1 / ih2;
         // inject softening adhesion pull into the smooth force for the inner solve only
         if (nsoft > 0 && m->nv > 0) {
@@ -3179,6 +3146,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
         // gradient there, so the restricted minimizer is the full one; the omitted pairs are
         // then checked once per solve instead of on every CG iteration.
         int x_at_xfree = (outer == 0 && naset > 0 && !npa);
+        int cap = 1;  // upper bound on published rows, plus a spare for the empty set
         char* inws = mjSTACKALLOC(d, nacon + 1, char);
         char* inws_adh = adh ? mjSTACKALLOC(d, nacon + 1, char) : NULL;
         for (int c=0; c < nacon; c++) {
@@ -3218,10 +3186,47 @@ void mj_ipc(const mjModel* m, mjData* d) {
               has_active_adh = 1;
             }
           }
+          cap += inws[c] + (inws_adh ? inws_adh[c] : 0);
         }
         mjtNum* ws_entry = mjSTACKALLOC(d, m->nv, mjtNum);
         mju_copy(ws_entry, d->qacc_warmstart, m->nv);
         for (;;) {
+        // Only working rows are assembled. Size the scratch for this solve and
+        // release it before checking the proposal, which can admit more rows.
+        uint64_t xcap_u64 = 1;
+        if (cap > 1 && (pjmax > 0 || has_interp)) {
+          for (int c=0; c < nacon; c++) {
+            int rows = inws[c] + (inws_adh ? inws_adh[c] : 0);
+            if (!rows) continue;
+            uint64_t pn = 0;
+            const int* liv = ipc_conVerts(&wcon[c]);
+            for (int p=0; p < wcon[c].lniv; p++) {
+              int v = liv[p];
+              pn += (uint64_t)pjnv[v] + (vxdof ? vxdof[v] : 0);
+            }
+            if (pn > (uint64_t)m->nv) pn = m->nv;
+            uint64_t add = rows * pn;
+            if (add > max_num - xcap_u64) {
+              mjERROR("IPC extra Jacobian columns overflow");
+            }
+            xcap_u64 += add;
+          }
+        }
+        int xcap = (int)xcap_u64;
+        mj_markStack(d);
+        // per pair: dof triples and weights (esbase, esw), stiffness (esD) and reference (esref)
+        int* esnpt = mjSTACKALLOC(d, cap, int);
+        int* esbase = mjSTACKALLOC(d, IPC_NPT * cap, int);
+        mjtNum* esw = mjSTACKALLOC(d, 3 * IPC_NPT * cap, mjtNum);
+        mjtNum* esD = mjSTACKALLOC(d, cap, mjtNum);
+        mjtNum* esref = mjSTACKALLOC(d, cap, mjtNum);
+        // and, for pinned corners on articulated bodies and interpolated flex nodes, the extra
+        // columns (esxdof, esxval; esxnum entries from esxadr), sized by the unique columns the
+        // working rows can touch
+        int* esxadr = mjSTACKALLOC(d, cap, int);
+        int* esxnum = mjSTACKALLOC(d, cap, int);
+        int* esxdof = mjSTACKALLOC(d, xcap, int);
+        mjtNum* esxval = mjSTACKALLOC(d, xcap, mjtNum);
         int npair = 0, nx = 0;
         for (int pass=0; pass < (adh ? 2 : 1); pass++) {
           mjtNum sgn = (pass == 0) ? 1.0 : -1.0;
@@ -3309,7 +3314,6 @@ void mj_ipc(const mjModel* m, mjData* d) {
         for (int i=0; i < mjNISLAND; i++) niter[i] = d->solver_niter[i];
         // publish the pairs as contact rows for the duration of the solve
         ipcEfcRows saved;
-        mj_markStack(d);
         ipc_efcPublish(m, d, &saved, npair, esnpt, esbase, esw, esD, esref, esxadr, esxnum, esxdof,
                        esxval);
         ipc_tm = ipc_tick(d, ipc_tm, mjTIMER_CONSTRAINT);
@@ -3358,6 +3362,7 @@ void mj_ipc(const mjModel* m, mjData* d) {
           }
         }
         if (nadd == 0) break;
+        cap += nadd;
         mju_copy(d->qacc_warmstart, d->qacc, m->nv);  // the next round starts from this proposal
         }
         mju_copy(d->qacc_warmstart, ws_entry, m->nv);
