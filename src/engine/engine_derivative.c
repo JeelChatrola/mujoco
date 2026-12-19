@@ -1033,33 +1033,30 @@ static void addJTBJ(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* J,
 }
 
 
-// add J'*B*J to res (in qDeriv's sparsity layout), sparse version
-static void addJTBJSparse(
-  const mjModel* m, mjtNum* res, const mjtNum* J,
-  const mjtNum* B, int n, int offset,
-  const int* J_rownnz, const int* J_rowadr, const int* J_colind) {
-
-  // compute res(k,p) += sum_{i,j} ( J(i,k)*B(i,j)*J(j,p) )
-  for (int i = 0; i < n; i++) {
-    for (int j = 0; j < n; j++) {
-      if (!B[i*n+j]) {
-        continue;
-      }
-
-      // loop over non-zero elements of J(i,:)
-      int nnz_i = J_rownnz[offset+i];
-      int adr_i = J_rowadr[offset+i];
-      int nnz_j = J_rownnz[offset+j];
-      int adr_j = J_rowadr[offset+j];
-      for (int k = 0; k < nnz_i; k++) {
-        int ik = adr_i + k;
-        int colik = J_colind[ik];
-
-        // res(k,:) += J(j,:) * J(i,k)*B(i,j)
-        mju_addToSclSparseInc(res + m->D_rowadr[colik], J + adr_j,
-                              m->D_rownnz[colik], m->D_colind + m->D_rowadr[colik],
-                              nnz_j, J_colind + adr_j,
-                              J[ik]*B[i*n+j]);
+// Add J'*B*J to res in D sparsity. The n rows of J share the same columns.
+// Visit each output row separately, preserving the (i,j) order of its additions.
+static void addJTBJSparse(const mjModel* m, mjtNum* res, const mjtNum* J,
+                          const mjtNum* B, int n, int nnz, const int* colind) {
+  for (int k=0; k < nnz; k++) {
+    int row = colind[k];
+    int adr = m->D_rowadr[row];
+    int width = m->D_rownnz[row];
+    const int* cols = m->D_colind + adr;
+    int prefix = width >= nnz && mju_compare(cols, colind, nnz);
+    for (int i=0; i < n; i++) {
+      for (int j=0; j < n; j++) {
+        if (!B[i*n+j]) {
+          continue;
+        }
+        mjtNum scale = J[i*nnz+k] * B[i*n+j];
+        if (!scale) {
+          continue;
+        }
+        if (prefix) {
+          mji_addToScl(res + adr, J + j*nnz, scale, nnz);
+        } else {
+          mju_addToSclSparseInc(res + adr, J + j*nnz, width, cols, nnz, colind, scale);
+        }
       }
     }
   }
@@ -4983,8 +4980,9 @@ void mjd_actuator_vel(const mjModel* m, mjData* d) {
     if (bias_vel != 0) {
       int oadr = m->actuator_outadr[i];
       for (int k=0; k < m->actuator_outnum[i]; k++) {
-        addJTBJSparse(m, d->qDeriv, d->actuator_moment, &bias_vel, 1, oadr+k,
-                      d->moment_rownnz, d->moment_rowadr, d->moment_colind);
+        int adr = d->moment_rowadr[oadr+k];
+        addJTBJSparse(m, d->qDeriv, d->actuator_moment + adr, &bias_vel, 1,
+                      d->moment_rownnz[oadr+k], d->moment_colind + adr);
       }
     }
   }
@@ -5356,38 +5354,50 @@ static void dragDissipative(mjtNum D[9]) {
 }
 
 
+// D stores the body's ancestor chain through its last dof's diagonal.
+// All six rows of the fluid Jacobian use this same prefix.
+static int fluidJacobianWidth(const mjModel* m, int body, const int** colind) {
+  if (!mj_isSparse(m)) {
+    return m->nv;
+  }
+  int b = m->body_weldid[body];
+  if (!m->body_dofnum[b]) {
+    return 0;
+  }
+  int last = m->body_dofadr[b] + m->body_dofnum[b] - 1;
+  *colind = m->D_colind + m->D_rowadr[last];
+  return m->D_diag[last] + 1;
+}
+
+
+// Fluid Jacobians are either dense or share one body chain across all rows.
+static inline void addFluidJTBJ(const mjModel* m, mjData* d, mjtNum* res, const mjtNum* J,
+                               const mjtNum* B, int n, int nnz, const int* colind) {
+  if (colind) {
+    addJTBJSparse(m, res, J, B, n, nnz, colind);
+  } else {
+    addJTBJ(m, d, res, J, B, n);
+  }
+}
+
+
 // fluid forces based on ellipsoid approximation
 void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
                         int flg_dragonly) {
-  mj_markStack(d);
+  const int* colind = NULL;
+  int nnz = fluidJacobianWidth(m, bodyid, &colind);
+  if (!nnz) {
+    return;
+  }
 
-  int nv = m->nv;
-  int nnz = nv;
-  int rownnz[6], rowadr[6];
-  mjtNum* J = mjSTACKALLOC(d, 6*nv, mjtNum);
-  mjtNum* tmp = mjSTACKALLOC(d, 3*nv, mjtNum);
-  int* colind = mjSTACKALLOC(d, 6*nv, int);
+  mj_markStack(d);
+  mjtNum* J = mjSTACKALLOC(d, 6*nnz, mjtNum);
+  mjtNum* tmp = mjSTACKALLOC(d, 3*nnz, mjtNum);
 
   mjtNum lvel[6], wind[6], lwind[6];
   mjtNum geom_interaction_coef, magnus_lift_coef, kutta_lift_coef;
   mjtNum semiaxes[3], virtual_mass[3], virtual_inertia[3];
   mjtNum blunt_drag_coef, slender_drag_coef, ang_drag_coef;
-
-  if (mj_isSparse(m)) {
-    // get sparse body Jacobian structure
-    nnz = mj_bodyChain(m, bodyid, colind);
-
-    // prepare rownnz, rowadr, colind for all 6 rows
-    rownnz[0] = nnz;
-    rowadr[0] = 0;
-    for (int i=1; i < 6; i++) {
-      rownnz[i] = nnz;
-      rowadr[i] = rowadr[i-1] + nnz;
-      for (int k=0; k < nnz; k++) {
-        colind[i*nnz+k] = colind[k];
-      }
-    }
-  }
 
   for (int j=0; j < m->body_geomnum[bodyid]; j++) {
     const int geomid = m->body_geomadr[bodyid] + j;
@@ -5418,11 +5428,11 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
     mju_subFrom3(lvel+3, lwind+3);
 
     // get geom global Jacobian: rotation then translation
-    if (mj_isSparse(m)) {
+    if (colind) {
       mj_jacSparse(m, d, J+3*nnz, J, d->geom_xpos+3*geomid, m->geom_bodyid[geomid], nnz, colind,
                    /*flg_skipcommon=*/0);
     } else {
-      mj_jacGeom(m, d, J+3*nv, J, geomid);
+      mj_jacGeom(m, d, J+3*nnz, J, geomid);
     }
 
     // rotate (compressed) Jacobian to local frame
@@ -5469,11 +5479,7 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
       mju_symmetrize(B, B, 6);
     }
 
-    if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, B, 6, 0, rownnz, rowadr, colind);
-    } else {
-      addJTBJ(m, d, res, J, B, 6);
-    }
+    addFluidJTBJ(m, d, res, J, B, 6, nnz, colind);
   }
 
   mj_freeStack(d);
@@ -5482,13 +5488,15 @@ void mjd_ellipsoidFluid(const mjModel* m, mjData* d, mjtNum* res, int bodyid,
 
 // fluid forces based on inertia-box approximation
 void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
-  mj_markStack(d);
+  const int* colind = NULL;
+  int nnz = fluidJacobianWidth(m, i, &colind);
+  if (!nnz) {
+    return;
+  }
 
-  int nv = m->nv;
-  int rownnz[6], rowadr[6];
-  mjtNum* J = mjSTACKALLOC(d, 6*nv, mjtNum);
-  mjtNum* tmp = mjSTACKALLOC(d, 3*nv, mjtNum);
-  int* colind = mjSTACKALLOC(d, 6*nv, int);
+  mj_markStack(d);
+  mjtNum* J = mjSTACKALLOC(d, 6*nnz, mjtNum);
+  mjtNum* tmp = mjSTACKALLOC(d, 3*nnz, mjtNum);
 
   mjtNum lvel[6], wind[6], lwind[6], box[3], B;
   const mjtNum* inertia = m->body_inertia + 3*i;
@@ -5513,32 +5521,14 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
   // subtract translational component from body velocity
   mju_subFrom3(lvel+3, lwind+3);
 
-  // init with dense
-  int nnz = nv;
-
   // sparse Jacobian
-  if (mj_isSparse(m)) {
-    // get sparse body Jacobian structure
-    nnz = mj_bodyChain(m, i, colind);
-
-    // get sparse jacBodyCom
+  if (colind) {
     mj_jacSparse(m, d, J+3*nnz, J, d->xipos+3*i, i, nnz, colind, /*flg_skipcommon=*/0);
-
-    // prepare rownnz, rowadr, colind for all 6 rows
-    rownnz[0] = nnz;
-    rowadr[0] = 0;
-    for (int j=1; j < 6; j++) {
-      rownnz[j] = nnz;
-      rowadr[j] = rowadr[j-1] + nnz;
-      for (int k=0; k < nnz; k++) {
-        colind[j*nnz+k] = colind[k];
-      }
-    }
   }
 
   // dense Jacobian
   else {
-    mj_jacBodyCom(m, d, J+3*nv, J, i);
+    mj_jacBodyCom(m, d, J+3*nnz, J, i);
   }
 
   // rotate (compressed) Jacobian to local frame
@@ -5555,21 +5545,13 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
     // mju_scl3(lfrc, lvel, -mjPI*diam*diam*diam*m->opt.viscosity)
     B = -(mjtNum)mjPI*diam*diam*diam*m->opt.viscosity;
     for (int j=0; j < 3; j++) {
-      if (mj_isSparse(m)) {
-        addJTBJSparse(m, res, J, &B, 1, j, rownnz, rowadr, colind);
-      } else {
-        addJTBJ(m, d, res, J+j*nv, &B, 1);
-      }
+      addFluidJTBJ(m, d, res, J+j*nnz, &B, 1, nnz, colind);
     }
 
     // mju_scl3(lfrc+3, lvel+3, -3.0*mjPI*diam*m->opt.viscosity);
     B = -3*(mjtNum)mjPI*diam*m->opt.viscosity;
     for (int j=0; j < 3; j++) {
-      if (mj_isSparse(m)) {
-        addJTBJSparse(m, res, J, &B, 1, 3+j, rownnz, rowadr, colind);
-      } else {
-        addJTBJ(m, d, res, J+3*nv+j*nv, &B, 1);
-      }
+      addFluidJTBJ(m, d, res, J+(3+j)*nnz, &B, 1, nnz, colind);
     }
   }
 
@@ -5579,55 +5561,31 @@ void mjd_inertiaBoxFluid(const mjModel* m, mjData* d, mjtNum* res, int i) {
     //            mju_abs(lvel[0])*lvel[0]/64.0;
     B = -m->opt.density*box[0]*(box[1]*box[1]*box[1]*box[1]+box[2]*box[2]*box[2]*box[2])*
         2*mju_abs(lvel[0])/64;
-    if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, &B, 1, 0, rownnz, rowadr, colind);
-    } else {
-      addJTBJ(m, d, res, J, &B, 1);
-    }
+    addFluidJTBJ(m, d, res, J, &B, 1, nnz, colind);
 
     // lfrc[1] -= m->opt.density*box[1]*(box[0]*box[0]*box[0]*box[0]+box[2]*box[2]*box[2]*box[2])*
     //            mju_abs(lvel[1])*lvel[1]/64.0;
     B = -m->opt.density*box[1]*(box[0]*box[0]*box[0]*box[0]+box[2]*box[2]*box[2]*box[2])*
         2*mju_abs(lvel[1])/64;
-    if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, &B, 1, 1, rownnz, rowadr, colind);
-    } else {
-      addJTBJ(m, d, res, J+nv, &B, 1);
-    }
+    addFluidJTBJ(m, d, res, J+nnz, &B, 1, nnz, colind);
 
     // lfrc[2] -= m->opt.density*box[2]*(box[0]*box[0]*box[0]*box[0]+box[1]*box[1]*box[1]*box[1])*
     //            mju_abs(lvel[2])*lvel[2]/64.0;
     B = -m->opt.density*box[2]*(box[0]*box[0]*box[0]*box[0]+box[1]*box[1]*box[1]*box[1])*
         2*mju_abs(lvel[2])/64;
-    if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, &B, 1, 2, rownnz, rowadr, colind);
-    } else {
-      addJTBJ(m, d, res, J+2*nv, &B, 1);
-    }
+    addFluidJTBJ(m, d, res, J+2*nnz, &B, 1, nnz, colind);
 
     // lfrc[3] -= 0.5*m->opt.density*box[1]*box[2]*mju_abs(lvel[3])*lvel[3];
     B = -m->opt.density*box[1]*box[2]*mju_abs(lvel[3]);
-    if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, &B, 1, 3, rownnz, rowadr, colind);
-    } else {
-      addJTBJ(m, d, res, J+3*nv, &B, 1);
-    }
+    addFluidJTBJ(m, d, res, J+3*nnz, &B, 1, nnz, colind);
 
     // lfrc[4] -= 0.5*m->opt.density*box[0]*box[2]*mju_abs(lvel[4])*lvel[4];
     B = -m->opt.density*box[0]*box[2]*mju_abs(lvel[4]);
-    if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, &B, 1, 4, rownnz, rowadr, colind);
-    } else {
-      addJTBJ(m, d, res, J+4*nv, &B, 1);
-    }
+    addFluidJTBJ(m, d, res, J+4*nnz, &B, 1, nnz, colind);
 
     // lfrc[5] -= 0.5*m->opt.density*box[0]*box[1]*mju_abs(lvel[5])*lvel[5];
     B = -m->opt.density*box[0]*box[1]*mju_abs(lvel[5]);
-    if (mj_isSparse(m)) {
-      addJTBJSparse(m, res, J, &B, 1, 5, rownnz, rowadr, colind);
-    } else {
-      addJTBJ(m, d, res, J+5*nv, &B, 1);
-    }
+    addFluidJTBJ(m, d, res, J+5*nnz, &B, 1, nnz, colind);
   }
 
   mj_freeStack(d);
@@ -5739,8 +5697,9 @@ void mjd_passive_vel(const mjModel* m, mjData* d) {
     }
 
     // add sparse
-    addJTBJSparse(m, d->qDeriv, d->ten_J, &B, 1, i,
-                  m->ten_J_rownnz, m->ten_J_rowadr, m->ten_J_colind);
+    int adr = m->ten_J_rowadr[i];
+    addJTBJSparse(m, d->qDeriv, d->ten_J + adr, &B, 1,
+                  m->ten_J_rownnz[i], m->ten_J_colind + adr);
   }
   if (tendon_index) {
     mj_freeStack(d);

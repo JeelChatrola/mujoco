@@ -1358,6 +1358,45 @@ TEST_F(DerivativeTest, FiniteDifferenceRejectsSleep) {
             "");
 }
 
+TEST_F(DerivativeTest, FluidDerivativesOnBranchedBody) {
+  // The last hinge's chain skips the preceding siblings. The welded geom
+  // contributes to its parent, while the mocap geom has no dofs.
+  MjModelPtr model = LoadModelFromString(R"(
+  <mujoco>
+    <option density="1.2" viscosity=".003" wind=".7 -.3 .2" integrator="implicit">
+      <flag contact="disable"/>
+    </option>
+    <default><geom size=".02" mass=".05" pos=".01 .02 .03"/></default>
+    <worldbody>
+      <body><freejoint/><geom/>
+        <replicate count="36" offset=".07 0 0">
+          <body><joint axis="0 1 0"/><geom/>
+            <body pos=".02 0 0">
+              <geom type="ellipsoid" size=".03 .02 .01" fluidshape="ellipsoid"/>
+            </body>
+          </body>
+        </replicate>
+      </body>
+      <body mocap="true"><geom/></body>
+      <body><joint type="ball"/><geom/></body>
+    </worldbody>
+  </mujoco>)");
+  ASSERT_THAT(model.get(), NotNull());
+  MjDataPtr data = MakeData(model);
+  mjModel* m = model.get();
+  mjData* d = data.get();
+  for (int i = 0; i < m->nv; ++i) d->qvel[i] = .03 * (i % 13 - 6);
+  mj_forward(m, d);
+  m->opt.jacobian = mjJAC_SPARSE;
+  mjd_smooth_vel(m, d, /*flg_bias=*/0);
+  vector<mjtNum> sparse = AsVector(d->qDeriv, m->nD);
+  EXPECT_GT(mju_norm(sparse.data(), m->nD), 0);
+  m->opt.jacobian = mjJAC_DENSE;
+  mjd_smooth_vel(m, d, /*flg_bias=*/0);
+  EXPECT_THAT(AsVector(d->qDeriv, m->nD),
+              Pointwise(MjNear(1e-12, 5e-6), sparse));
+}
+
 TEST_F(DerivativeTest, BranchedSparseRne) {
   // Siblings have a shared ancestor prefix, then disjoint subtrees. Include a
   // fixed body, a multi-dof joint, a mocap root and an independent tree.
