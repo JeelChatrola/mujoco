@@ -1042,7 +1042,12 @@ static void addJTBJSparse(const mjModel* m, mjtNum* res, const mjtNum* J,
     int adr = m->D_rowadr[row];
     int width = m->D_rownnz[row];
     const int* cols = m->D_colind + adr;
-    int prefix = width >= nnz && mju_compare(cols, colind, nnz);
+    int prefix = width >= nnz && cols[nnz-1] == colind[nnz-1] &&
+                 mju_compare(cols, colind, nnz);
+    // A common ancestor often has a contiguous D row covering every branch.
+    // A short gap between sibling columns is enough to defeat the prefix test.
+    int contiguous = cols[width-1] - cols[0] == width-1 &&
+                     cols[0] <= colind[0] && colind[nnz-1] <= cols[width-1];
     for (int i=0; i < n; i++) {
       for (int j=0; j < n; j++) {
         if (!B[i*n+j]) {
@@ -1054,6 +1059,10 @@ static void addJTBJSparse(const mjModel* m, mjtNum* res, const mjtNum* J,
         }
         if (prefix) {
           mji_addToScl(res + adr, J + j*nnz, scale, nnz);
+        } else if (contiguous) {
+          for (int p=0; p < nnz; p++) {
+            res[adr + (colind[p] - cols[0])] += scale * J[j*nnz+p];
+          }
         } else {
           mju_addToSclSparseInc(res + adr, J + j*nnz, width, cols, nnz, colind, scale);
         }
