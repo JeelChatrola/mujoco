@@ -468,6 +468,33 @@ void mju_combineSparseInc(mjtNum* dst, const mjtNum* src, int n, mjtNum a, mjtNu
 }
 
 
+// Advance past a mismatch in a sorted row. Short gaps are cheaper to merge directly.
+// A long descendant suffix of a derivative row often has consecutive column ids.
+static inline int advanceSparse(const int* ind, int n, int i, int target) {
+  enum { lookahead = 16 };
+  if (n-i <= lookahead || ind[i+lookahead] >= target) {
+    return i+1;
+  }
+  if (target > ind[n-1]) {
+    return n;
+  }
+  if (ind[n-1] - ind[i] == n-1-i) {
+    return i + (target - ind[i]);
+  }
+
+  int lo = i+lookahead+1, hi = n-1;
+  while (lo < hi) {
+    int mid = lo + (hi-lo)/2;
+    if (ind[mid] < target) {
+      lo = mid+1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+
 // dst += scl*src, only at common non-zero indices
 void mju_addToSclSparseInc(mjtNum* restrict dst, const mjtNum* restrict src,
                            int nnzdst, const int* restrict inddst,
@@ -486,9 +513,9 @@ void mju_addToSclSparseInc(mjtNum* restrict dst, const mjtNum* restrict src,
       adrs++;
       adrd++;
     } else if (inds < indd) {
-      adrs++;
+      adrs = advanceSparse(indsrc, nnzsrc, adrs, indd);
     } else {
-      adrd++;
+      adrd = advanceSparse(inddst, nnzdst, adrd, inds);
     }
   }
 }

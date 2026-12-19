@@ -2202,6 +2202,18 @@ TEST_F(EngineUtilSparseTest, MjuAddToSclSparseIncParity) {
   check_case({4, 5, 6, 7, 8, 9, 10, 11}, {4, 6, 7, 10, 11}, mjtNum(1.75));
   check_case({0, 2, 5, 7, 10}, {0, 3, 5, 8, 10}, mjtNum(-0.625));
   check_case({1, 4, 6, 9, 12, 15}, {0, 4, 5, 9, 11, 15, 20}, mjtNum(3.125));
+
+  // Long gaps on either side, including missing columns and the last entry.
+  for (int stride : {1, 3}) {
+    std::vector<int> wide;
+    for (int i = 0; i < 1024; ++i) wide.push_back(5 + stride*i);
+    std::vector<int> narrow = {0, 5, 5 + 17*stride, 5 + 35*stride,
+                               301, 602, 5 + 1023*stride, 4096};
+    check_case(wide, narrow, mjtNum(-1.25));
+    check_case(narrow, wide, mjtNum(2.5));
+    check_case(wide, {4096}, mjtNum(1));
+    check_case({4096}, wide, mjtNum(1));
+  }
 }
 
 }  // namespace
