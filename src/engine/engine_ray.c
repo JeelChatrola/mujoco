@@ -1930,6 +1930,20 @@ static int ray_cullHiddenBoxes(const mjModel* m, const mjData* d, const mjtNum p
 }
 
 
+// Upper bound for mji_prepareRays including the caller's stack frame. The
+// temporary sort buffer is released before the packed arrays are allocated.
+int mji_canPrepareRays(const mjModel* m, const mjData* d) {
+  size_t n = m->ngeom;
+  size_t padded = (n + 3) / 4 * 4;
+  size_t order = mj_stackBytes(n * sizeof(raySortEntry), _Alignof(raySortEntry));
+  size_t base = mj_stackFrameBytes() + order + mj_stackBytes(n * sizeof(int), _Alignof(int));
+  size_t packed = 5 * mj_stackBytes(padded * sizeof(mjtNum), _Alignof(mjtNum)) +
+                  mj_stackBytes(padded * sizeof(int), _Alignof(int)) +
+                  mj_stackBytes((padded/4) * sizeof(mjtNum), _Alignof(mjtNum));
+  return mj_stackBytesAvailable(d) >= base + mjMAX(order + mj_stackFrameBytes(), packed);
+}
+
+
 // collect and order candidate geoms once for all rays from pnt
 mjRayContext mji_prepareRays(const mjModel* m, mjData* d, const mjtNum pnt[3],
                              const mjtByte* geomgroup, mjtBool flg_static, int bodyexclude,
@@ -2130,6 +2144,15 @@ void mji_traceRays(const mjModel* m, const mjData* d, const mjRayContext* rays,
         }
         int idx = k + j;
         if (p4[j] - rpad_arr[idx] <= best_w) {
+          // The padded cone can admit grazing rays that mj_ray rejects.
+          // Recheck the sphere before the intersection can affect the closest hit.
+          if (rays->check_sphere) {
+            mjtNum dir[3];
+            mju_scl3(dir, rvec, inv_len);
+            if (ray_cull(m, d, bnd_gid[idx], pnt, dir, vec_len, rd)) {
+              continue;
+            }
+          }
           ray_updateGeom(m, d, bnd_gid[idx], pnt, rvec, len_pad, &rd, &best_w, &best_gid, n_out);
         }
       }

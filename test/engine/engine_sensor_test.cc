@@ -2155,6 +2155,56 @@ TEST_F(SensorTest, RangefinderCamera) {
   }
 }
 
+TEST_F(SensorTest, CoLocatedRangefindersMatchScalarRays) {
+  MjModelPtr m = LoadModelFromString(R"(
+    <mujoco>
+      <size memory="1M"/>
+      <worldbody>
+        <geom type="plane" size="0 0 .1"/>
+        <replicate count="48" offset="0 .2 0">
+          <geom type="box" pos="1 -4.7 .5" size=".05 .09 .25"/>
+        </replicate>
+        <geom pos="0 0 .5" size=".4" rgba="1 1 1 0"/>
+        <!-- In double precision the sphere test rejects the -X ray, but the
+             padded cone admits it and the quadratic can round to a hit. -->
+        <geom pos="-100 .000100001 .5" size=".0001"/>
+        <body pos="0 0 .5">
+          <geom size=".1"/>
+          <replicate count="72" euler="0 0 5">
+            <site name="beam" zaxis="1 0 0"/>
+          </replicate>
+          <site name="offset" pos="0 0 .4" zaxis="0 0 -1"/>
+        </body>
+        <body pos="0 0 .5">
+          <replicate count="72" euler="0 0 5">
+            <site name="other" zaxis="1 0 0"/>
+          </replicate>
+        </body>
+      </worldbody>
+      <sensor>
+        <rangefinder site="beam" data="dist dir origin point normal depth"/>
+        <rangefinder site="other" data="dist normal" cutoff=".08"/>
+        <rangefinder site="offset"/>
+      </sensor>
+    </mujoco>)");
+  ASSERT_THAT(m.get(), NotNull());
+  ASSERT_EQ(m->nsensor, 145);
+  MjDataPtr d = MakeData(m);
+  mj_forward(m.get(), d.get());
+
+  // A small remaining stack forces the scalar path without changing inputs.
+  d->maxuse_stack = 0;
+  mj_sensorPos(m.get(), d.get());
+  EXPECT_GT(d->maxuse_stack, 1024);
+  vector<mjtNum> batch = AsVector(d->sensordata, m->nsensordata);
+  mju_zero(d->sensordata, m->nsensordata);
+  mj_markStack(d.get());
+  mj_stackAllocByte(d.get(), d->narena - d->parena - d->pstack - 1024, 1);
+  mj_sensorPos(m.get(), d.get());
+  mj_freeStack(d.get());
+  EXPECT_THAT(AsVector(d->sensordata, m->nsensordata), ElementsAreArray(batch));
+}
+
 TEST_F(SensorTest, RangefinderProjectedBounds) {
   constexpr char xml[] = R"(
   <mujoco>

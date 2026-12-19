@@ -31,7 +31,11 @@ typedef struct {
   const mjtNum *cx, *cy, *cz, *thresh, *rpad, *blk_dmin;
   const int *unb_gid, *bnd_gid;
   int nunb, nblk;
+  int check_sphere;  // retain mj_ray's sphere test for site rangefinders
 } mjRayContext;
+
+// whether the stack can hold a prepared ray context even if all geoms are visible
+int mji_canPrepareRays(const mjModel* m, const mjData* d);
 
 // caller must mark the stack before preparing rays and free it after tracing
 mjRayContext mji_prepareRays(const mjModel* m, mjData* d, const mjtNum pnt[3],

@@ -15,6 +15,7 @@
 #include "engine/engine_sensor.h"
 
 #include <float.h>
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -809,6 +810,54 @@ static mjtNum* fillRaydata(mjtNum* ptr, int dataspec, mjtNum dist,
   }
 
   return ptr;
+}
+
+
+// Co-located site rangefinders (e.g. a lidar scan) can share the same
+// visibility filter and bounding cones. Keep each sensor's data layout and cutoff.
+static int siteRayBatch(const mjModel* m, mjData* d, int first) {
+  enum { min_rays = 64 };
+  if (m->nsensor-first < min_rays || m->ngeom < 32 || m->nplugin ||
+      (m->nmesh && m->vis.global.bvactive) || !mji_canPrepareRays(m, d)) {
+    return 0;
+  }
+
+  int site = m->sensor_objid[first];
+  int body = m->site_bodyid[site];
+  const mjtNum* origin = d->site_xpos + 3*site;
+  int end = first;
+  while (end < m->nsensor && m->sensor_type[end] == mjSENS_RANGEFINDER &&
+         m->sensor_objtype[end] == mjOBJ_SITE && !m->sensor_history[2*end]) {
+    int id = m->sensor_objid[end];
+    if (m->site_bodyid[id] != body ||
+        memcmp(origin, d->site_xpos + 3*id, 3*sizeof(mjtNum))) {
+      break;
+    }
+    end++;
+  }
+  if (end-first < min_rays) {
+    return 0;
+  }
+
+  mj_markStack(d);
+  mjRayContext rays = mji_prepareRays(m, d, origin, NULL, 1, body, end-first, INFINITY);
+  rays.check_sphere = 1;
+  for (int i=first; i < end; i++) {
+    const mjtNum* mat = d->site_xmat + 9*m->sensor_objid[i];
+    mjtNum dir[3] = {mat[2], mat[5], mat[8]};
+    if (mju_norm3(dir) < mjMINVAL) {
+      mjERROR("vector length is too small");
+    }
+    int spec = m->sensor_intprm[i*mjNSENS];
+    mjtNum dist, normal[3];
+    mjtNum* data = d->sensordata + m->sensor_adr[i];
+    mji_traceRays(m, d, &rays, dir, NULL, &dist,
+                  (spec & (1 << mjRAYDATA_NORMAL)) ? normal : NULL, 1);
+    fillRaydata(data, spec, dist, origin, dir, normal, NULL, NULL);
+    applyCutoff(m, i, data);
+  }
+  mj_freeStack(d);
+  return end-first;
 }
 
 
@@ -1694,6 +1743,13 @@ static void computeSensorStage(const mjModel* m, mjData* d, mjtStage stage) {
         mju_zero(sensordata, m->sensor_dim[i]);
         nusersensor++;
       } else {
+        if (type == mjSENS_RANGEFINDER && m->sensor_objtype[i] == mjOBJ_SITE && !sleep_filter) {
+          int count = siteRayBatch(m, d, i);
+          if (count) {
+            i += count-1;
+            continue;
+          }
+        }
         if (!index.rowadr && d->ncon > 1 && usesContactIndex(m, i) && ++nlocal == 2) {
           mj_markStack(d);
           mj_indexContacts(m, d, &index, /*skipflex=*/0);
