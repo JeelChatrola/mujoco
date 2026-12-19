@@ -10,11 +10,12 @@
               mass="1">
       <elasticity young="1e3" elastic2d="bend" thickness=".01"/>
     </flexcomp>
+    <!-- Check passive contact before the elastic interpolated flex ends the ordering check. -->
+    <flexcomp name="inelastic" type="grid" count="2 2 2" spacing=".1 .1 .1" dim="3" radius=".01"
+              mass="1" dof="trilinear" pos="2 0 0"/>
     <flexcomp name="elastic" type="grid" count="2 2 2" spacing=".1 .1 .1" dim="3" radius=".01"
               mass="1" dof="trilinear" pos="1 0 0">
       <elasticity young="1e3"/>
     </flexcomp>
-    <flexcomp name="inelastic" type="grid" count="2 2 2" spacing=".1 .1 .1" dim="3" radius=".01"
-              mass="1" dof="trilinear" pos="2 0 0"/>
   </worldbody>
 </mujoco>
