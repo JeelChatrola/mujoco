@@ -80,9 +80,10 @@ int main(int argc, char** argv) {
   bool keyframe = argc == 5 && !std::strcmp(argv[4], "key0");
   bool controls = argc == 5 && !std::strcmp(argv[4], "ctrl0");
   bool inertia = argc == 5 && !std::strcmp(argv[4], "inertia");
+  bool full = argc == 5 && !std::strcmp(argv[4], "full");
   bool tendons = inertia || (argc == 5 && !std::strcmp(argv[4], "tendons"));
-  if (argc != 4 && !keyframe && !controls && !tendons) {
-    std::fprintf(stderr, "Usage: rollout MODEL STEPS time|trace [key0|ctrl0|tendons|inertia]\n");
+  if (argc != 4 && !keyframe && !controls && !tendons && !full) {
+    std::fprintf(stderr, "Usage: rollout MODEL STEPS time|trace [key0|ctrl0|tendons|inertia|full]\n");
     return 1;
   }
   const int steps = std::atoi(argv[2]);
@@ -119,14 +120,14 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 4; ++i) {
     mj_step(m, d);
     Check(m, d);
-    if (trace) Trace(m, d, state, tendons);
+    if (trace) Trace(m, d, state, tendons || full);
   }
 
   if (trace) {
     for (int i = 0; i < steps; ++i) {
       mj_step(m, d);
       Check(m, d);
-      Trace(m, d, state, tendons);
+      Trace(m, d, state, tendons || full);
     }
   } else {
     mj_getState(m, d, state.data(), mjSTATE_INTEGRATION);
